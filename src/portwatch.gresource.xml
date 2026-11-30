@@ -3,5 +3,6 @@
   <gresource prefix="/me/yashgaurkar/PortWatch">
     <file preprocess="xml-stripblanks">window.ui</file>
     <file preprocess="xml-stripblanks">shortcuts-dialog.ui</file>
+    <file preprocess="xml-stripblanks">icons/scalable/apps/me.yashgaurkar.PortWatch.svg</file>
   </gresource>
 </gresources>
