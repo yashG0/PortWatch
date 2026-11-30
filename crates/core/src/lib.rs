@@ -4,6 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use serde::{Deserialize, Serialize};
 
 const PF_KTHREAD: u64 = 0x0020_0000;
 const CRITICAL_UNITS: &[&str] = &[
@@ -15,20 +16,20 @@ const CRITICAL_UNITS: &[&str] = &[
     "lightdm.service",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Protocol {
     Tcp4,
     Tcp6,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BindScope {
     Loopback,
     AllInterfaces,
     SpecificInterface,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListenerSocket {
     pub protocol: Protocol,
     pub local_addr: IpAddr,
@@ -38,7 +39,7 @@ pub struct ListenerSocket {
     pub bind_scope: BindScope,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessInfo {
     pub pid: u32,
     pub comm: String,
@@ -50,17 +51,18 @@ pub struct ProcessInfo {
     pub start_time: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PortEntry {
     pub socket: ListenerSocket,
     pub process: Option<ProcessInfo>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanSnapshot {
     pub entries: Vec<PortEntry>,
     pub has_unowned_sockets: bool,
 }
+
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedTarget {

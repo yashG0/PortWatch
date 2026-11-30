@@ -11,6 +11,7 @@ edition = "2021"
 portwatch-core = { path = "crates/core" }
 gettext-rs = { version = "0.7", features = ["gettext-system"] }
 gtk = { version = "0.9", package = "gtk4", features = ["gnome_47"] }
+serde_json = "1"
 
 [dependencies.adw]
 package = "libadwaita"

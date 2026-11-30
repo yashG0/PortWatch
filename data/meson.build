@@ -33,7 +33,6 @@ test('Validate schema file',
      compile_schemas,
      args: ['--strict', '--dry-run', meson.current_source_dir()])
 
-
 service_conf = configuration_data()
 service_conf.set('bindir', get_option('prefix') / get_option('bindir'))
 configure_file(
@@ -41,6 +40,16 @@ configure_file(
   output: 'me.yashgaurkar.PortWatch.service',
   configuration: service_conf,
   install_dir: get_option('datadir') / 'dbus-1' / 'services'
+)
+
+polkit_conf = configuration_data()
+polkit_conf.set('bindir', get_option('prefix') / get_option('bindir'))
+configure_file(
+  input: 'me.yashgaurkar.portwatch.policy.in',
+  output: 'me.yashgaurkar.portwatch.policy',
+  configuration: polkit_conf,
+  install: true,
+  install_dir: get_option('datadir') / 'polkit-1' / 'actions'
 )
 
 subdir('icons')

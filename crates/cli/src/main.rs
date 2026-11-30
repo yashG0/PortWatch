@@ -13,14 +13,22 @@ fn main() {
 
     match args.first().map(String::as_str) {
         Some("kill") => handle_kill(&args[1..]),
+        Some("--json") => list_ports(None, true),
         Some("--port") | Some("-p") => {
-            let port: u16 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or_else(|| {
-                eprintln!("Usage: portwatch-cli --port <PORT>");
-                process::exit(2);
-            });
-            list_ports(Some(port));
+            let port: u16 = args
+                .get(1)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or_else(|| {
+                    eprintln!("Usage: portwatch-cli --port <PORT>");
+                    process::exit(2);
+                });
+            let json = args.iter().any(|a| a == "--json");
+            list_ports(Some(port), json);
         }
-        None | Some("list") => list_ports(None),
+        None | Some("list") => {
+            let json = args.iter().any(|a| a == "--json");
+            list_ports(None, json);
+        }
         Some("--help") | Some("-h") => print_help(),
         Some(other) => {
             eprintln!("Unknown command: {other}");
@@ -30,8 +38,8 @@ fn main() {
     }
 }
 
-fn list_ports(filter_port: Option<u16>) {
-    let snapshot = match scan_listening_ports() {
+fn list_ports(filter_port: Option<u16>, json: bool) {
+    let mut snapshot = match scan_listening_ports() {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Failed to scan /proc: {e}");
@@ -39,19 +47,30 @@ fn list_ports(filter_port: Option<u16>) {
         }
     };
 
+    if let Some(target) = filter_port {
+        snapshot.entries.retain(|e| e.socket.port == target);
+    }
+
+    if json {
+        match serde_json::to_string(&snapshot) {
+            Ok(out) => {
+                println!("{out}");
+                return;
+            }
+            Err(e) => {
+                eprintln!("Failed to serialize JSON snapshot: {e}");
+                process::exit(1);
+            }
+        }
+    }
+
     println!(
-        "{:<6} {:<7} {:<24} {:<10} {:<8} {:<18} UNIT / CMD",
-        "PROTO", "PORT", "ADDRESS", "SCOPE", "PID", "PROCESS"
+        "{:<6} {:<7} {:<24} {:<10} {:<8} {:<18} {}",
+        "PROTO", "PORT", "ADDRESS", "SCOPE", "PID", "PROCESS", "UNIT / CMD"
     );
     println!("{}", "-".repeat(92));
 
     for entry in snapshot.entries {
-        if let Some(target) = filter_port {
-            if entry.socket.port != target {
-                continue;
-            }
-        }
-
         let proto = match entry.socket.protocol {
             Protocol::Tcp4 => "TCP4",
             Protocol::Tcp6 => "TCP6",
@@ -64,7 +83,10 @@ fn list_ports(filter_port: Option<u16>) {
 
         match &entry.process {
             Some(p) => {
-                let detail = p.systemd_unit.as_deref().unwrap_or(p.cmdline.as_str());
+                let detail = p
+                    .systemd_unit
+                    .as_deref()
+                    .unwrap_or(p.cmdline.as_str());
                 println!(
                     "{:<6} {:<7} {:<24} {:<10} {:<8} {:<18} {}",
                     proto,
@@ -165,10 +187,7 @@ fn handle_kill(args: &[String]) {
             process::exit(1);
         }
         ExitConfirmation::AlreadyGone => {
-            eprintln!(
-                "PID {} already exited before signal could be delivered.",
-                target.pid
-            );
+            eprintln!("PID {} already exited before signal could be delivered.", target.pid);
             process::exit(1);
         }
         ExitConfirmation::PermissionDenied => {
@@ -271,8 +290,8 @@ fn truncate(s: &str, max: usize) -> String {
 fn print_help() {
     println!("portwatch-cli — inspect and safely terminate listening TCP ports\n");
     println!("USAGE:");
-    println!("  portwatch-cli [list]                        List all listening TCP4/TCP6 sockets");
-    println!("  portwatch-cli --port <PORT>                 Filter listeners by port number");
+    println!("  portwatch-cli [list] [--json]               List all listening TCP4/TCP6 sockets");
+    println!("  portwatch-cli --port <PORT> [--json]        Filter listeners by port number");
     println!("  portwatch-cli kill --port <PORT> [--force]  Terminate listener on <PORT> with verified identity");
     println!("  portwatch-cli kill <PID> [--force]          Terminate <PID> using pidfd + start_time guards");
 }
