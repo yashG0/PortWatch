@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Portwatch
+Exec=portwatch
+Icon=me.yashgaurkar.PortWatch
+Terminal=false
+Type=Application
+Categories=Utility;
+Keywords=GTK;
+StartupNotify=true
+DBusActivatable=true
