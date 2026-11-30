@@ -134,7 +134,6 @@ impl PortwatchWindow {
         let imp = self.imp();
         let query = imp.search_entry.text().trim().to_lowercase();
 
-        // Remove previously rendered rows
         for row in imp.rows.borrow_mut().drain(..) {
             imp.listeners_group.remove(&row);
         }
@@ -153,7 +152,7 @@ impl PortwatchWindow {
         }
 
         imp.listeners_group.set_description(Some(&format!(
-            "{} listening socket{} shown",
+            "{} listening socket{} shown • Click a row to inspect process tree",
             visible_count,
             if visible_count == 1 { "" } else { "s" }
         )));
@@ -192,7 +191,10 @@ impl PortwatchWindow {
 
         let title = match &entry.process {
             Some(p) => format!(":{} — {} (PID {})", entry.socket.port, p.comm, p.pid),
-            None => format!(":{} — System / Other User (UID {})", entry.socket.port, entry.socket.uid),
+            None => format!(
+                ":{} — System / Other User (UID {})",
+                entry.socket.port, entry.socket.uid
+            ),
         };
 
         let subtitle = match &entry.process {
@@ -202,18 +204,24 @@ impl PortwatchWindow {
                     .as_deref()
                     .map(|u| format!(" • {u}"))
                     .unwrap_or_default();
-                format!("{} ({}){}\n{}", entry.socket.local_addr, proto, unit_tag, p.cmdline)
+                format!(
+                    "{} ({}){}\n{}",
+                    entry.socket.local_addr, proto, unit_tag, p.cmdline
+                )
             }
-            None => format!("{} ({}) • Run elevated to inspect process details", entry.socket.local_addr, proto),
+            None => format!(
+                "{} ({}) • Run elevated to inspect process details",
+                entry.socket.local_addr, proto
+            ),
         };
 
         let row = adw::ActionRow::builder()
             .title(glib::markup_escape_text(&title))
             .subtitle(glib::markup_escape_text(&subtitle))
             .subtitle_lines(2)
+            .activatable(true)
             .build();
 
-        // Scope badge pill
         let (scope_label, css_class) = match entry.socket.bind_scope {
             BindScope::Loopback => ("Local", "success"),
             BindScope::AllInterfaces => ("Exposed", "warning"),
@@ -227,7 +235,6 @@ impl PortwatchWindow {
         badge.set_margin_end(6);
         row.add_suffix(&badge);
 
-        // Terminate button for user-owned processes
         if let Some(proc_info) = entry.process.clone() {
             let kill_btn = gtk::Button::builder()
                 .icon_name("process-stop-symbolic")
@@ -240,34 +247,190 @@ impl PortwatchWindow {
             let port = entry.socket.port;
             let window = self.clone();
             kill_btn.connect_clicked(move |_| {
-                window.confirm_and_terminate(port, &proc_info);
+                window.confirm_and_terminate(port, &proc_info, TerminationSignal::Term);
             });
 
             row.add_suffix(&kill_btn);
         }
 
+        let chevron = gtk::Image::from_icon_name("go-next-symbolic");
+        chevron.add_css_class("dim-label");
+        row.add_suffix(&chevron);
+
+        let entry_clone = entry.clone();
+        let window = self.clone();
+        row.connect_activated(move |_| {
+            window.show_inspector_dialog(&entry_clone);
+        });
+
         row
     }
 
-    fn confirm_and_terminate(&self, port: u16, proc_info: &ProcessInfo) {
+    fn show_inspector_dialog(&self, entry: &PortEntry) {
+        let proto = match entry.socket.protocol {
+            Protocol::Tcp4 => "TCP4",
+            Protocol::Tcp6 => "TCP6",
+        };
+        let scope = match entry.socket.bind_scope {
+            BindScope::Loopback => "Loopback (Local Only)",
+            BindScope::AllInterfaces => "All Interfaces (Network Exposed)",
+            BindScope::SpecificInterface => "Specific LAN Interface",
+        };
+
+        let dialog = adw::Dialog::builder()
+            .title(format!("Port :{} Inspector", entry.socket.port))
+            .content_width(520)
+            .content_height(460)
+            .build();
+
+        let toolbar = adw::ToolbarView::new();
+        let header = adw::HeaderBar::new();
+        toolbar.add_top_bar(&header);
+
+        let page = adw::PreferencesPage::new();
+
+        // Socket group
+        let sock_group = adw::PreferencesGroup::builder()
+            .title("Socket Details")
+            .build();
+        sock_group.add(&Self::detail_row(
+            "Endpoint",
+            &format!("{}:{} ({})", entry.socket.local_addr, entry.socket.port, proto),
+        ));
+        sock_group.add(&Self::detail_row("Exposure Scope", scope));
+        sock_group.add(&Self::detail_row(
+            "Kernel Inode / UID",
+            &format!("inode {} • uid {}", entry.socket.inode, entry.socket.uid),
+        ));
+        page.add(&sock_group);
+
+        // Process group
+        let proc_group = adw::PreferencesGroup::builder()
+            .title("Owning Process")
+            .build();
+
+        if let Some(proc) = &entry.process {
+            proc_group.add(&Self::detail_row(
+                "Process / PID",
+                &format!("{} (PID {})", proc.comm, proc.pid),
+            ));
+            proc_group.add(&Self::detail_row("Command Line", &proc.cmdline));
+            if !proc.parent_chain.is_empty() {
+                proc_group.add(&Self::detail_row(
+                    "Parent Process Tree",
+                    &proc.parent_chain.join(" → "),
+                ));
+            }
+            if let Some(cwd) = &proc.cwd {
+                proc_group.add(&Self::detail_row(
+                    "Working Directory",
+                    &cwd.display().to_string(),
+                ));
+            }
+            if let Some(exe) = &proc.exe {
+                proc_group.add(&Self::detail_row(
+                    "Executable",
+                    &exe.display().to_string(),
+                ));
+            }
+            if let Some(unit) = &proc.systemd_unit {
+                proc_group.add(&Self::detail_row("Systemd Unit", unit));
+            }
+
+            // Action buttons row
+            let btn_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(12)
+                .halign(gtk::Align::End)
+                .margin_top(12)
+                .build();
+
+            let term_btn = gtk::Button::builder()
+                .label("Terminate (SIGTERM)")
+                .build();
+            term_btn.add_css_class("suggested-action");
+
+            let kill_btn = gtk::Button::builder()
+                .label("Force Kill (SIGKILL)")
+                .build();
+            kill_btn.add_css_class("destructive-action");
+
+            let port = entry.socket.port;
+            let proc_term = proc.clone();
+            let win_term = self.clone();
+            let dlg_term = dialog.clone();
+            term_btn.connect_clicked(move |_| {
+                dlg_term.close();
+                win_term.confirm_and_terminate(port, &proc_term, TerminationSignal::Term);
+            });
+
+            let proc_kill = proc.clone();
+            let win_kill = self.clone();
+            let dlg_kill = dialog.clone();
+            kill_btn.connect_clicked(move |_| {
+                dlg_kill.close();
+                win_kill.confirm_and_terminate(port, &proc_kill, TerminationSignal::Kill);
+            });
+
+            btn_box.append(&term_btn);
+            btn_box.append(&kill_btn);
+            proc_group.add(&btn_box);
+        } else {
+            proc_group.add(&Self::detail_row(
+                "Restricted Process",
+                "Owned by another user. Launch PortWatch with pkexec/sudo to inspect /proc/<pid>/fd.",
+            ));
+        }
+
+        page.add(&proc_group);
+        toolbar.set_content(Some(&page));
+        dialog.set_child(Some(&toolbar));
+        dialog.present(Some(self));
+    }
+
+    fn detail_row(title: &str, value: &str) -> adw::ActionRow {
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(title))
+            .subtitle(glib::markup_escape_text(value))
+            .subtitle_selectable(true)
+            .build();
+        row.add_css_class("property");
+        row
+    }
+
+    fn confirm_and_terminate(
+        &self,
+        port: u16,
+        proc_info: &ProcessInfo,
+        signal: TerminationSignal,
+    ) {
+        let sig_name = match signal {
+            TerminationSignal::Term => "SIGTERM",
+            TerminationSignal::Kill => "SIGKILL",
+        };
+
         let unit_warning = proc_info
             .systemd_unit
             .as_deref()
-            .map(|u| format!("\n\nWarning: Managed by systemd unit '{u}' — systemd may automatically restart it."))
+            .map(|u| {
+                format!(
+                    "\n\nWarning: Managed by systemd unit '{u}' — systemd may automatically restart it."
+                )
+            })
             .unwrap_or_default();
 
         let body = format!(
-            "Send SIGTERM via pidfd to {} (PID {}) listening on port :{}?\n\nCommand: {}{}",
+            "Send {sig_name} via pidfd to {} (PID {}) listening on port :{}?\n\nCommand: {}{}",
             proc_info.comm, proc_info.pid, port, proc_info.cmdline, unit_warning
         );
 
         let dialog = adw::AlertDialog::builder()
-            .heading("Terminate Process?")
+            .heading(&format!("Send {sig_name}?"))
             .body(&body)
             .build();
 
         dialog.add_response("cancel", "Cancel");
-        dialog.add_response("terminate", "Terminate (SIGTERM)");
+        dialog.add_response("terminate", &format!("Send {sig_name}"));
         dialog.set_response_appearance("terminate", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
@@ -281,8 +444,8 @@ impl PortwatchWindow {
                 return;
             }
 
-            let msg = match terminate_process_safely(pid, TerminationSignal::Term) {
-                SignalOutcome::Sent => format!("Sent SIGTERM via pidfd to {comm} (PID {pid})"),
+            let msg = match terminate_process_safely(pid, signal) {
+                SignalOutcome::Sent => format!("Sent {sig_name} via pidfd to {comm} (PID {pid})"),
                 SignalOutcome::AlreadyExited => format!("{comm} (PID {pid}) already exited"),
                 SignalOutcome::PermissionDenied => format!("Permission denied signaling PID {pid}"),
                 SignalOutcome::Failed(err) => format!("Failed to signal PID {pid} (errno {err})"),
