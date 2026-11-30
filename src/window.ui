@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <interface>
   <requires lib="gtk" version="4.0"/>
-  <requires lib="Adw" version="1.0"/>
+  <requires lib="Adw" version="1.6"/>
   <template class="PortwatchWindow" parent="AdwApplicationWindow">
     <property name="title" translatable="yes">PortWatch</property>
     <property name="default-width">860</property>
-    <property name="default-height">620</property>
+    <property name="default-height">640</property>
     <property name="content">
       <object class="AdwToolbarView">
         <child type="top">
@@ -13,7 +13,13 @@
             <child type="start">
               <object class="GtkButton" id="refresh_button">
                 <property name="icon-name">view-refresh-symbolic</property>
-                <property name="tooltip-text" translatable="yes">Refresh Ports</property>
+                <property name="tooltip-text" translatable="yes">Refresh Ports Now</property>
+              </object>
+            </child>
+            <child type="start">
+              <object class="GtkToggleButton" id="auto_refresh_toggle">
+                <property name="icon-name">media-playlist-repeat-symbolic</property>
+                <property name="tooltip-text" translatable="yes">Auto-Refresh Every 2 Seconds</property>
               </object>
             </child>
             <child type="end">
@@ -45,7 +51,8 @@
         </child>
         <child type="top">
           <object class="AdwBanner" id="privilege_banner">
-            <property name="title" translatable="yes">Some listeners belong to other users (e.g. root or systemd). Run elevated to inspect all PIDs.</property>
+            <property name="title" translatable="yes">Some listeners belong to other users (e.g. root or systemd).</property>
+            <property name="button-label" translatable="yes">Relaunch as Root</property>
             <property name="revealed">False</property>
           </object>
         </child>
@@ -53,6 +60,37 @@
           <object class="AdwToastOverlay" id="toast_overlay">
             <property name="child">
               <object class="AdwPreferencesPage" id="prefs_page">
+                <child>
+                  <object class="AdwPreferencesGroup">
+                    <child>
+                      <object class="GtkBox">
+                        <property name="orientation">horizontal</property>
+                        <property name="halign">center</property>
+                        <style>
+                          <class name="linked"/>
+                        </style>
+                        <child>
+                          <object class="GtkToggleButton" id="filter_all_btn">
+                            <property name="label" translatable="yes">All Sockets</property>
+                            <property name="active">True</property>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkToggleButton" id="filter_exposed_btn">
+                            <property name="label" translatable="yes">Exposed (0.0.0.0 / ::)</property>
+                            <property name="group">filter_all_btn</property>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkToggleButton" id="filter_local_btn">
+                            <property name="label" translatable="yes">Local Loopback</property>
+                            <property name="group">filter_all_btn</property>
+                          </object>
+                        </child>
+                      </object>
+                    </child>
+                  </object>
+                </child>
                 <child>
                   <object class="AdwPreferencesGroup" id="listeners_group">
                     <property name="title" translatable="yes">Listening TCP Sockets</property>

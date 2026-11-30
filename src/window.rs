@@ -19,6 +19,8 @@
  */
 
 use std::cell::RefCell;
+use std::process::Command;
+use std::time::Duration;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -37,11 +39,19 @@ mod imp {
         #[template_child]
         pub refresh_button: TemplateChild<gtk::Button>,
         #[template_child]
+        pub auto_refresh_toggle: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
         pub search_bar: TemplateChild<gtk::SearchBar>,
         #[template_child]
         pub search_entry: TemplateChild<gtk::SearchEntry>,
         #[template_child]
         pub privilege_banner: TemplateChild<adw::Banner>,
+        #[template_child]
+        pub filter_all_btn: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub filter_exposed_btn: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub filter_local_btn: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub toast_overlay: TemplateChild<adw::ToastOverlay>,
         #[template_child]
@@ -49,6 +59,7 @@ mod imp {
 
         pub rows: RefCell<Vec<adw::ActionRow>>,
         pub entries: RefCell<Vec<PortEntry>>,
+        pub timer_source: RefCell<Option<glib::SourceId>>,
     }
 
     #[glib::object_subclass]
@@ -82,6 +93,22 @@ mod imp {
                 }
             ));
 
+            self.auto_refresh_toggle.connect_toggled(glib::clone!(
+                #[weak]
+                obj,
+                move |btn| {
+                    obj.set_auto_refresh(btn.is_active());
+                }
+            ));
+
+            self.privilege_banner.connect_button_clicked(glib::clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    obj.relaunch_elevated();
+                }
+            ));
+
             self.search_entry.connect_search_changed(glib::clone!(
                 #[weak]
                 obj,
@@ -90,7 +117,25 @@ mod imp {
                 }
             ));
 
+            for btn in [&*self.filter_all_btn, &*self.filter_exposed_btn, &*self.filter_local_btn] {
+                btn.connect_toggled(glib::clone!(
+                    #[weak]
+                    obj,
+                    move |b| {
+                        if b.is_active() {
+                            obj.render_filtered_rows();
+                        }
+                    }
+                ));
+            }
+
             obj.reload_ports();
+        }
+
+        fn dispose(&self) {
+            if let Some(source_id) = self.timer_source.borrow_mut().take() {
+                source_id.remove();
+            }
         }
     }
 
@@ -113,6 +158,58 @@ impl PortwatchWindow {
             .build()
     }
 
+    fn set_auto_refresh(&self, enabled: bool) {
+        let imp = self.imp();
+        if let Some(source_id) = imp.timer_source.borrow_mut().take() {
+            source_id.remove();
+        }
+
+        if enabled {
+            let window = self.clone();
+            let source_id = glib::timeout_add_local(Duration::from_secs(2), move || {
+                window.reload_ports();
+                glib::ControlFlow::Continue
+            });
+            *imp.timer_source.borrow_mut() = Some(source_id);
+            imp.toast_overlay
+                .add_toast(adw::Toast::new("Auto-refresh enabled (every 2s)"));
+        } else {
+            imp.toast_overlay
+                .add_toast(adw::Toast::new("Auto-refresh paused"));
+        }
+    }
+
+    fn relaunch_elevated(&self) {
+        let Ok(exe_path) = std::env::current_exe() else {
+            self.imp()
+                .toast_overlay
+                .add_toast(adw::Toast::new("Could not locate PortWatch binary path"));
+            return;
+        };
+
+        let mut cmd = Command::new("pkexec");
+        cmd.arg("env");
+        for key in ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+            if let Ok(val) = std::env::var(key) {
+                cmd.arg(format!("{key}={val}"));
+            }
+        }
+        cmd.arg(exe_path);
+
+        match cmd.spawn() {
+            Ok(_) => {
+                if let Some(app) = self.application() {
+                    app.quit();
+                }
+            }
+            Err(err) => {
+                self.imp().toast_overlay.add_toast(adw::Toast::new(&format!(
+                    "Failed to launch pkexec: {err}"
+                )));
+            }
+        }
+    }
+
     pub fn reload_ports(&self) {
         let imp = self.imp();
 
@@ -133,6 +230,13 @@ impl PortwatchWindow {
     fn render_filtered_rows(&self) {
         let imp = self.imp();
         let query = imp.search_entry.text().trim().to_lowercase();
+        let scope_mode = if imp.filter_exposed_btn.is_active() {
+            "exposed"
+        } else if imp.filter_local_btn.is_active() {
+            "local"
+        } else {
+            "all"
+        };
 
         for row in imp.rows.borrow_mut().drain(..) {
             imp.listeners_group.remove(&row);
@@ -142,7 +246,7 @@ impl PortwatchWindow {
         let mut visible_count = 0usize;
 
         for entry in entries.iter() {
-            if !Self::matches_query(entry, &query) {
+            if !Self::matches_scope(entry, scope_mode) || !Self::matches_query(entry, &query) {
                 continue;
             }
             visible_count += 1;
@@ -156,6 +260,17 @@ impl PortwatchWindow {
             visible_count,
             if visible_count == 1 { "" } else { "s" }
         )));
+    }
+
+    fn matches_scope(entry: &PortEntry, scope_mode: &str) -> bool {
+        match scope_mode {
+            "exposed" => matches!(
+                entry.socket.bind_scope,
+                BindScope::AllInterfaces | BindScope::SpecificInterface
+            ),
+            "local" => entry.socket.bind_scope == BindScope::Loopback,
+            _ => true,
+        }
     }
 
     fn matches_query(entry: &PortEntry, query: &str) -> bool {
@@ -210,7 +325,7 @@ impl PortwatchWindow {
                 )
             }
             None => format!(
-                "{} ({}) • Run elevated to inspect process details",
+                "{} ({}) • Click 'Relaunch as Root' above to inspect",
                 entry.socket.local_addr, proto
             ),
         };
@@ -289,7 +404,6 @@ impl PortwatchWindow {
 
         let page = adw::PreferencesPage::new();
 
-        // Socket group
         let sock_group = adw::PreferencesGroup::builder()
             .title("Socket Details")
             .build();
@@ -304,7 +418,6 @@ impl PortwatchWindow {
         ));
         page.add(&sock_group);
 
-        // Process group
         let proc_group = adw::PreferencesGroup::builder()
             .title("Owning Process")
             .build();
@@ -337,7 +450,6 @@ impl PortwatchWindow {
                 proc_group.add(&Self::detail_row("Systemd Unit", unit));
             }
 
-            // Action buttons row
             let btn_box = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(12)
@@ -378,7 +490,7 @@ impl PortwatchWindow {
         } else {
             proc_group.add(&Self::detail_row(
                 "Restricted Process",
-                "Owned by another user. Launch PortWatch with pkexec/sudo to inspect /proc/<pid>/fd.",
+                "Owned by another user. Click 'Relaunch as Root' on the main banner to inspect /proc/<pid>/fd.",
             ));
         }
 
