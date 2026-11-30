@@ -1,0 +1,26 @@
+# Rust / Cargo build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Meson build directories
+/_build/
+/build/
+/builddir/
+
+# Compiled GResources & generated headers/binaries
+*.gresource
+*.mo
+
+# IDE & OS temporary files
+.vscode/
+.idea/
+.zed/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Local environment / debug captures
+.env
+*.log
