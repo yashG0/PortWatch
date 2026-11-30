@@ -3,13 +3,19 @@
   <requires lib="gtk" version="4.0"/>
   <requires lib="Adw" version="1.0"/>
   <template class="PortwatchWindow" parent="AdwApplicationWindow">
-    <property name="title" translatable="yes">Portwatch</property>
-    <property name="default-width">800</property>
-    <property name="default-height">600</property>
+    <property name="title" translatable="yes">PortWatch</property>
+    <property name="default-width">860</property>
+    <property name="default-height">620</property>
     <property name="content">
       <object class="AdwToolbarView">
         <child type="top">
           <object class="AdwHeaderBar">
+            <child type="start">
+              <object class="GtkButton" id="refresh_button">
+                <property name="icon-name">view-refresh-symbolic</property>
+                <property name="tooltip-text" translatable="yes">Refresh Ports</property>
+              </object>
+            </child>
             <child type="end">
               <object class="GtkMenuButton">
                 <property name="primary">True</property>
@@ -18,14 +24,43 @@
                 <property name="menu-model">primary_menu</property>
               </object>
             </child>
+            <child type="end">
+              <object class="GtkToggleButton" id="search_toggle">
+                <property name="icon-name">edit-find-symbolic</property>
+                <property name="tooltip-text" translatable="yes">Search Ports or Processes</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child type="top">
+          <object class="GtkSearchBar" id="search_bar">
+            <property name="search-mode-enabled" bind-source="search_toggle" bind-property="active" bind-flags="bidirectional"/>
+            <property name="child">
+              <object class="GtkSearchEntry" id="search_entry">
+                <property name="placeholder-text" translatable="yes">Filter by port, address, process, or systemd unit…</property>
+                <property name="hexpand">True</property>
+              </object>
+            </property>
+          </object>
+        </child>
+        <child type="top">
+          <object class="AdwBanner" id="privilege_banner">
+            <property name="title" translatable="yes">Some listeners belong to other users (e.g. root or systemd). Run elevated to inspect all PIDs.</property>
+            <property name="revealed">False</property>
           </object>
         </child>
         <property name="content">
-          <object class="GtkLabel" id="label">
-            <property name="label" translatable="yes">Hello, World!</property>
-            <style>
-              <class name="title-1"/>
-            </style>
+          <object class="AdwToastOverlay" id="toast_overlay">
+            <property name="child">
+              <object class="AdwPreferencesPage" id="prefs_page">
+                <child>
+                  <object class="AdwPreferencesGroup" id="listeners_group">
+                    <property name="title" translatable="yes">Listening TCP Sockets</property>
+                    <property name="description" translatable="yes">Live snapshot from /proc/net/tcp and /proc/net/tcp6</property>
+                  </object>
+                </child>
+              </object>
+            </property>
           </object>
         </property>
       </object>
@@ -42,7 +77,7 @@
         <attribute name="action">app.shortcuts</attribute>
       </item>
       <item>
-        <attribute name="label" translatable="yes">_About Portwatch</attribute>
+        <attribute name="label" translatable="yes">_About PortWatch</attribute>
         <attribute name="action">app.about</attribute>
       </item>
     </section>

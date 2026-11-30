@@ -18,9 +18,15 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-use gtk::prelude::*;
+use std::cell::RefCell;
+
+use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gio, glib};
+use portwatch_core::{
+    scan_listening_ports, terminate_process_safely, BindScope, PortEntry, ProcessInfo, Protocol,
+    SignalOutcome, TerminationSignal,
+};
 
 mod imp {
     use super::*;
@@ -28,9 +34,21 @@ mod imp {
     #[derive(Debug, Default, gtk::CompositeTemplate)]
     #[template(resource = "/me/yashgaurkar/PortWatch/window.ui")]
     pub struct PortwatchWindow {
-        // Template widgets
         #[template_child]
-        pub label: TemplateChild<gtk::Label>,
+        pub refresh_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub search_bar: TemplateChild<gtk::SearchBar>,
+        #[template_child]
+        pub search_entry: TemplateChild<gtk::SearchEntry>,
+        #[template_child]
+        pub privilege_banner: TemplateChild<adw::Banner>,
+        #[template_child]
+        pub toast_overlay: TemplateChild<adw::ToastOverlay>,
+        #[template_child]
+        pub listeners_group: TemplateChild<adw::PreferencesGroup>,
+
+        pub rows: RefCell<Vec<adw::ActionRow>>,
+        pub entries: RefCell<Vec<PortEntry>>,
     }
 
     #[glib::object_subclass]
@@ -48,7 +66,34 @@ mod imp {
         }
     }
 
-    impl ObjectImpl for PortwatchWindow {}
+    impl ObjectImpl for PortwatchWindow {
+        fn constructed(&self) {
+            self.parent_constructed();
+            let obj = self.obj();
+
+            self.search_bar.connect_entry(&*self.search_entry);
+            self.search_bar.set_key_capture_widget(Some(&*obj));
+
+            self.refresh_button.connect_clicked(glib::clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    obj.reload_ports();
+                }
+            ));
+
+            self.search_entry.connect_search_changed(glib::clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    obj.render_filtered_rows();
+                }
+            ));
+
+            obj.reload_ports();
+        }
+    }
+
     impl WidgetImpl for PortwatchWindow {}
     impl WindowImpl for PortwatchWindow {}
     impl ApplicationWindowImpl for PortwatchWindow {}
@@ -57,7 +102,8 @@ mod imp {
 
 glib::wrapper! {
     pub struct PortwatchWindow(ObjectSubclass<imp::PortwatchWindow>)
-        @extends gtk::Widget, gtk::Window, gtk::ApplicationWindow, adw::ApplicationWindow,        @implements gio::ActionGroup, gio::ActionMap;
+        @extends gtk::Widget, gtk::Window, gtk::ApplicationWindow, adw::ApplicationWindow,
+        @implements gio::ActionGroup, gio::ActionMap;
 }
 
 impl PortwatchWindow {
@@ -65,5 +111,187 @@ impl PortwatchWindow {
         glib::Object::builder()
             .property("application", application)
             .build()
+    }
+
+    pub fn reload_ports(&self) {
+        let imp = self.imp();
+
+        match scan_listening_ports() {
+            Ok(snapshot) => {
+                imp.privilege_banner
+                    .set_revealed(snapshot.has_unowned_sockets);
+                *imp.entries.borrow_mut() = snapshot.entries;
+                self.render_filtered_rows();
+            }
+            Err(err) => {
+                let toast = adw::Toast::new(&format!("Failed to read /proc: {err}"));
+                imp.toast_overlay.add_toast(toast);
+            }
+        }
+    }
+
+    fn render_filtered_rows(&self) {
+        let imp = self.imp();
+        let query = imp.search_entry.text().trim().to_lowercase();
+
+        // Remove previously rendered rows
+        for row in imp.rows.borrow_mut().drain(..) {
+            imp.listeners_group.remove(&row);
+        }
+
+        let entries = imp.entries.borrow();
+        let mut visible_count = 0usize;
+
+        for entry in entries.iter() {
+            if !Self::matches_query(entry, &query) {
+                continue;
+            }
+            visible_count += 1;
+            let row = self.build_entry_row(entry);
+            imp.listeners_group.add(&row);
+            imp.rows.borrow_mut().push(row);
+        }
+
+        imp.listeners_group.set_description(Some(&format!(
+            "{} listening socket{} shown",
+            visible_count,
+            if visible_count == 1 { "" } else { "s" }
+        )));
+    }
+
+    fn matches_query(entry: &PortEntry, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        if entry.socket.port.to_string().contains(query)
+            || entry.socket.local_addr.to_string().to_lowercase().contains(query)
+        {
+            return true;
+        }
+        if let Some(proc) = &entry.process {
+            if proc.comm.to_lowercase().contains(query)
+                || proc.cmdline.to_lowercase().contains(query)
+                || proc.pid.to_string().contains(query)
+            {
+                return true;
+            }
+            if let Some(unit) = &proc.systemd_unit {
+                if unit.to_lowercase().contains(query) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn build_entry_row(&self, entry: &PortEntry) -> adw::ActionRow {
+        let proto = match entry.socket.protocol {
+            Protocol::Tcp4 => "TCP4",
+            Protocol::Tcp6 => "TCP6",
+        };
+
+        let title = match &entry.process {
+            Some(p) => format!(":{} — {} (PID {})", entry.socket.port, p.comm, p.pid),
+            None => format!(":{} — System / Other User (UID {})", entry.socket.port, entry.socket.uid),
+        };
+
+        let subtitle = match &entry.process {
+            Some(p) => {
+                let unit_tag = p
+                    .systemd_unit
+                    .as_deref()
+                    .map(|u| format!(" • {u}"))
+                    .unwrap_or_default();
+                format!("{} ({}){}\n{}", entry.socket.local_addr, proto, unit_tag, p.cmdline)
+            }
+            None => format!("{} ({}) • Run elevated to inspect process details", entry.socket.local_addr, proto),
+        };
+
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&title))
+            .subtitle(glib::markup_escape_text(&subtitle))
+            .subtitle_lines(2)
+            .build();
+
+        // Scope badge pill
+        let (scope_label, css_class) = match entry.socket.bind_scope {
+            BindScope::Loopback => ("Local", "success"),
+            BindScope::AllInterfaces => ("Exposed", "warning"),
+            BindScope::SpecificInterface => ("LAN", "accent"),
+        };
+
+        let badge = gtk::Label::new(Some(scope_label));
+        badge.add_css_class("caption-heading");
+        badge.add_css_class(css_class);
+        badge.set_valign(gtk::Align::Center);
+        badge.set_margin_end(6);
+        row.add_suffix(&badge);
+
+        // Terminate button for user-owned processes
+        if let Some(proc_info) = entry.process.clone() {
+            let kill_btn = gtk::Button::builder()
+                .icon_name("process-stop-symbolic")
+                .tooltip_text("Terminate Process (SIGTERM via pidfd)")
+                .valign(gtk::Align::Center)
+                .build();
+            kill_btn.add_css_class("flat");
+            kill_btn.add_css_class("destructive-action");
+
+            let port = entry.socket.port;
+            let window = self.clone();
+            kill_btn.connect_clicked(move |_| {
+                window.confirm_and_terminate(port, &proc_info);
+            });
+
+            row.add_suffix(&kill_btn);
+        }
+
+        row
+    }
+
+    fn confirm_and_terminate(&self, port: u16, proc_info: &ProcessInfo) {
+        let unit_warning = proc_info
+            .systemd_unit
+            .as_deref()
+            .map(|u| format!("\n\nWarning: Managed by systemd unit '{u}' — systemd may automatically restart it."))
+            .unwrap_or_default();
+
+        let body = format!(
+            "Send SIGTERM via pidfd to {} (PID {}) listening on port :{}?\n\nCommand: {}{}",
+            proc_info.comm, proc_info.pid, port, proc_info.cmdline, unit_warning
+        );
+
+        let dialog = adw::AlertDialog::builder()
+            .heading("Terminate Process?")
+            .body(&body)
+            .build();
+
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("terminate", "Terminate (SIGTERM)");
+        dialog.set_response_appearance("terminate", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+
+        let pid = proc_info.pid;
+        let comm = proc_info.comm.clone();
+        let window = self.clone();
+
+        dialog.connect_response(None, move |_, response| {
+            if response != "terminate" {
+                return;
+            }
+
+            let msg = match terminate_process_safely(pid, TerminationSignal::Term) {
+                SignalOutcome::Sent => format!("Sent SIGTERM via pidfd to {comm} (PID {pid})"),
+                SignalOutcome::AlreadyExited => format!("{comm} (PID {pid}) already exited"),
+                SignalOutcome::PermissionDenied => format!("Permission denied signaling PID {pid}"),
+                SignalOutcome::Failed(err) => format!("Failed to signal PID {pid} (errno {err})"),
+            };
+
+            window.imp().toast_overlay.add_toast(adw::Toast::new(&msg));
+            window.reload_ports();
+        });
+
+        dialog.present(Some(self));
     }
 }
