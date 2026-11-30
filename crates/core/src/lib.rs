@@ -1,7 +1,19 @@
 use std::collections::HashMap;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const PF_KTHREAD: u64 = 0x0020_0000;
+const CRITICAL_UNITS: &[&str] = &[
+    "dbus.service",
+    "dbus-broker.service",
+    "systemd-logind.service",
+    "gdm.service",
+    "sddm.service",
+    "lightdm.service",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
@@ -35,6 +47,7 @@ pub struct ProcessInfo {
     pub cwd: Option<PathBuf>,
     pub parent_chain: Vec<String>,
     pub systemd_unit: Option<String>,
+    pub start_time: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +60,25 @@ pub struct PortEntry {
 pub struct ScanSnapshot {
     pub entries: Vec<PortEntry>,
     pub has_unowned_sockets: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedTarget {
+    pub pid: u32,
+    pub start_time: u64,
+    pub inode: u64,
+    pub systemd_unit: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExitConfirmation {
+    Exited,
+    StillRunning,
+    AlreadyGone,
+    PermissionDenied,
+    IdentityMismatch(&'static str),
+    Blocked(&'static str),
+    Failed(i32),
 }
 
 impl ListenerSocket {
@@ -197,7 +229,6 @@ fn map_socket_inodes_to_pids() -> HashMap<u64, u32> {
 
         let fd_dir = entry.path().join("fd");
         let Ok(fds) = fs::read_dir(fd_dir) else {
-            // Permission denied for other users' processes — expected without root
             continue;
         };
 
@@ -246,6 +277,7 @@ fn inspect_process(pid: u32) -> ProcessInfo {
     let systemd_unit = fs::read_to_string(proc_path.join("cgroup"))
         .ok()
         .and_then(|cg| parse_systemd_unit(&cg));
+    let start_time = read_stat_fields(pid).map(|(_, _, st)| st);
 
     ProcessInfo {
         pid,
@@ -255,6 +287,7 @@ fn inspect_process(pid: u32) -> ProcessInfo {
         cwd,
         parent_chain,
         systemd_unit,
+        start_time,
     }
 }
 
@@ -283,9 +316,53 @@ fn read_stat_comm_and_ppid(pid: u32) -> Option<(String, u32)> {
     let close_paren = stat.rfind(')')?;
     let comm = stat[open_paren + 1..close_paren].to_string();
     let after = stat.get(close_paren + 2..)?;
-    // Fields after ')': 0=state, 1=ppid
     let ppid = after.split_whitespace().nth(1)?.parse::<u32>().ok()?;
     Some((comm, ppid))
+}
+
+/// Returns `(ppid, flags, start_time)` from `/proc/<pid>/stat` (fields 4, 9, and 22).
+pub fn read_stat_fields(pid: u32) -> Option<(u32, u64, u64)> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let close_paren = stat.rfind(')')?;
+    let after = stat.get(close_paren + 2..)?;
+    let fields: Vec<&str> = after.split_whitespace().collect();
+    let ppid = fields.get(1)?.parse::<u32>().ok()?;
+    let flags = fields.get(6)?.parse::<u64>().ok()?;
+    let start_time = fields.get(19)?.parse::<u64>().ok()?;
+    Some((ppid, flags, start_time))
+}
+
+pub fn process_holds_inode(pid: u32, inode: u64) -> bool {
+    let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return false;
+    };
+    let needle = format!("socket:[{inode}]");
+    fds.flatten().any(|fd| {
+        fs::read_link(fd.path())
+            .ok()
+            .and_then(|p| p.to_str().map(|s| s == needle))
+            .unwrap_or(false)
+    })
+}
+
+pub fn check_target_guards(target: &VerifiedTarget) -> Result<(), &'static str> {
+    if target.pid <= 1 {
+        return Err("refusing to signal PID <= 1");
+    }
+    if target.pid == std::process::id() {
+        return Err("refusing to signal PortWatch itself");
+    }
+    if let Some(unit) = &target.systemd_unit {
+        if CRITICAL_UNITS.iter().any(|u| u.eq_ignore_ascii_case(unit)) {
+            return Err("refusing to signal protected system unit");
+        }
+    }
+    if let Some((_, flags, _)) = read_stat_fields(target.pid) {
+        if (flags & PF_KTHREAD) != 0 {
+            return Err("refusing to signal kernel thread");
+        }
+    }
+    Ok(())
 }
 
 fn parse_systemd_unit(cgroup_content: &str) -> Option<String> {
@@ -302,8 +379,8 @@ fn parse_systemd_unit(cgroup_content: &str) -> Option<String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminationSignal {
-    Term = 15, // SIGTERM (graceful)
-    Kill = 9,  // SIGKILL (force)
+    Term = 15,
+    Kill = 9,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,10 +391,102 @@ pub enum SignalOutcome {
     Failed(i32),
 }
 
-/// Safely sends SIGTERM or SIGKILL using Linux `pidfd_open` + `pidfd_send_signal`
-/// to prevent PID-reuse race conditions.
+/// Sends `signal` via `pidfd_open` + `pidfd_send_signal` after checking guards and
+/// re-verifying `start_time` and socket `inode` post-`pidfd_open`, then polls `pidfd`
+/// until exit or `timeout`.
+pub fn terminate_and_confirm_exit(
+    target: &VerifiedTarget,
+    signal: TerminationSignal,
+    timeout: Duration,
+) -> ExitConfirmation {
+    if let Err(reason) = check_target_guards(target) {
+        return ExitConfirmation::Blocked(reason);
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    unsafe {
+        const SYS_PIDFD_OPEN: isize = 434;
+        const SYS_PIDFD_SEND_SIGNAL: isize = 424;
+        const SYS_POLL: isize = 7;
+        const POLLIN: i16 = 0x0001;
+        const POLLHUP: i16 = 0x0010;
+
+        #[repr(C)]
+        struct PollFd {
+            fd: i32,
+            events: i16,
+            revents: i16,
+        }
+
+        let raw_fd = syscall2(SYS_PIDFD_OPEN, target.pid as isize, 0);
+        if raw_fd < 0 {
+            return match -raw_fd as i32 {
+                3 => ExitConfirmation::AlreadyGone,
+                1 | 13 => ExitConfirmation::PermissionDenied,
+                code => ExitConfirmation::Failed(code),
+            };
+        }
+        let pidfd = OwnedFd::from_raw_fd(raw_fd as i32);
+
+        let Some((_, _, live_start)) = read_stat_fields(target.pid) else {
+            return ExitConfirmation::IdentityMismatch(
+                "failed to re-read /proc/<pid>/stat after pidfd_open",
+            );
+        };
+        if live_start != target.start_time {
+            return ExitConfirmation::IdentityMismatch(
+                "process start_time changed after pidfd_open",
+            );
+        }
+        if !process_holds_inode(target.pid, target.inode) {
+            return ExitConfirmation::IdentityMismatch("socket inode no longer held by target PID");
+        }
+
+        let rc = syscall4(
+            SYS_PIDFD_SEND_SIGNAL,
+            pidfd.as_raw_fd() as isize,
+            signal as isize,
+            0,
+            0,
+        );
+        if rc < 0 {
+            return match -rc as i32 {
+                3 => ExitConfirmation::AlreadyGone,
+                1 | 13 => ExitConfirmation::PermissionDenied,
+                code => ExitConfirmation::Failed(code),
+            };
+        }
+
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return ExitConfirmation::StillRunning;
+            }
+            let step_ms = remaining.as_millis().min(200) as isize;
+            let mut pfd = PollFd {
+                fd: pidfd.as_raw_fd(),
+                events: POLLIN,
+                revents: 0,
+            };
+            let polled = syscall3(SYS_POLL, &mut pfd as *mut PollFd as isize, 1, step_ms);
+            if polled > 0 && (pfd.revents & (POLLIN | POLLHUP)) != 0 {
+                return ExitConfirmation::Exited;
+            }
+            if !PathBuf::from(format!("/proc/{}", target.pid)).exists() {
+                return ExitConfirmation::Exited;
+            }
+        }
+    }
+
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    {
+        let _ = (target, signal, timeout);
+        ExitConfirmation::Failed(38)
+    }
+}
+
 pub fn terminate_process_safely(pid: u32, signal: TerminationSignal) -> SignalOutcome {
-    // x86_64 Linux syscall numbers: pidfd_open = 434, pidfd_send_signal = 424
     #[cfg(target_arch = "x86_64")]
     unsafe {
         const SYS_PIDFD_OPEN: isize = 434;
@@ -328,15 +497,7 @@ pub fn terminate_process_safely(pid: u32, signal: TerminationSignal) -> SignalOu
             return map_errno(-pidfd as i32);
         }
 
-        let res = syscall4(
-            SYS_PIDFD_SEND_SIGNAL,
-            pidfd,
-            signal as isize,
-            0, // siginfo_t* = NULL
-            0, // flags = 0
-        );
-
-        // Close pidfd (SYS_CLOSE = 3)
+        let res = syscall4(SYS_PIDFD_SEND_SIGNAL, pidfd, signal as isize, 0, 0);
         let _ = syscall1(3, pidfd);
 
         if res < 0 {
@@ -349,14 +510,14 @@ pub fn terminate_process_safely(pid: u32, signal: TerminationSignal) -> SignalOu
     #[cfg(not(target_arch = "x86_64"))]
     {
         let _ = (pid, signal);
-        SignalOutcome::Failed(38) // ENOSYS
+        SignalOutcome::Failed(38)
     }
 }
 
 fn map_errno(errno: i32) -> SignalOutcome {
     match errno {
-        3 => SignalOutcome::AlreadyExited,      // ESRCH
-        1 | 13 => SignalOutcome::PermissionDenied, // EPERM / EACCES
+        3 => SignalOutcome::AlreadyExited,
+        1 | 13 => SignalOutcome::PermissionDenied,
         other => SignalOutcome::Failed(other),
     }
 }
@@ -394,6 +555,23 @@ unsafe fn syscall2(num: isize, a1: isize, a2: isize) -> isize {
 
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
+unsafe fn syscall3(num: isize, a1: isize, a2: isize, a3: isize) -> isize {
+    let ret: isize;
+    core::arch::asm!(
+        "syscall",
+        inlateout("rax") num => ret,
+        in("rdi") a1,
+        in("rsi") a2,
+        in("rdx") a3,
+        lateout("rcx") _,
+        lateout("r11") _,
+        options(nostack)
+    );
+    ret
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
 unsafe fn syscall4(num: isize, a1: isize, a2: isize, a3: isize, a4: isize) -> isize {
     let ret: isize;
     core::arch::asm!(
@@ -414,6 +592,7 @@ unsafe fn syscall4(num: isize, a1: isize, a2: isize, a3: isize, a4: isize) -> is
 mod tests {
     use super::*;
     use std::net::TcpListener;
+    use std::process::Command;
 
     #[test]
     fn parses_cachyos_fixtures_accurately() {
@@ -433,8 +612,21 @@ mod tests {
     }
 
     #[test]
+    fn ignores_malformed_rows_and_classifies_ipv4_mapped_v6() {
+        let tcp6_mixed = "\
+  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0000000000000000FFFF00000100007F:1F90 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 99999 1 0000000000000000 100 0 0 10 0
+   1: BADHEX:0050 0000:0000 0A 00 00 00 0 1000 0 12345
+   2: 00000000000000000000000000000000:0050 00000000000000000000000000000000:0000 06 00000000:00000000 00:00000000 00000000  1000        0 55555
+";
+        let parsed = parse_proc_net_tcp(tcp6_mixed, Protocol::Tcp6);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].port, 8080);
+        assert_eq!(parsed[0].bind_scope, BindScope::Loopback);
+    }
+
+    #[test]
     fn scans_live_loopback_listener_and_maps_current_pid() {
-        // Bind an ephemeral TCP listener owned by this test process
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
         let port = listener.local_addr().unwrap().port();
         let my_pid = std::process::id();
@@ -447,8 +639,91 @@ mod tests {
             .expect("ephemeral listener must appear in snapshot");
 
         assert_eq!(found.socket.bind_scope, BindScope::Loopback);
-        let proc = found.process.as_ref().expect("current process must be readable");
+        let proc = found
+            .process
+            .as_ref()
+            .expect("current process must be readable");
         assert_eq!(proc.pid, my_pid);
         assert!(proc.cwd.is_some());
+        assert!(proc.start_time.is_some());
+    }
+
+    #[test]
+    fn child_listener_identity_mismatch_leaves_child_alive_and_valid_target_exits() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind port 0");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let mut child = Command::new("python3")
+            .args([
+                "-c",
+                &format!(
+                    "import socket, time; s = socket.socket(); s.bind(('127.0.0.1', {port})); s.listen(1); time.sleep(30)"
+                ),
+            ])
+            .spawn()
+            .expect("spawn child listener");
+
+        let child_pid = child.id();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut found_entry = None;
+            for _ in 0..40 {
+                if let Ok(snap) = scan_listening_ports() {
+                    if let Some(e) = snap.entries.into_iter().find(|e| {
+                        e.socket.port == port
+                            && e.process.as_ref().map(|p| p.pid) == Some(child_pid)
+                    }) {
+                        found_entry = Some(e);
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+
+            let entry = found_entry.expect("child socket should be visible in scan");
+            let proc = entry
+                .process
+                .expect("child process should be owned by current user");
+            assert_eq!(proc.pid, child_pid);
+            let real_start = proc.start_time.expect("child start_time present");
+
+            let tampered = VerifiedTarget {
+                pid: child_pid,
+                start_time: real_start.wrapping_add(999),
+                inode: entry.socket.inode,
+                systemd_unit: proc.systemd_unit.clone(),
+            };
+
+            let err = terminate_and_confirm_exit(
+                &tampered,
+                TerminationSignal::Term,
+                Duration::from_millis(200),
+            );
+            assert!(matches!(err, ExitConfirmation::IdentityMismatch(_)));
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "child must remain alive after mismatch"
+            );
+
+            let genuine = VerifiedTarget {
+                pid: child_pid,
+                start_time: real_start,
+                inode: entry.socket.inode,
+                systemd_unit: proc.systemd_unit,
+            };
+            let status = terminate_and_confirm_exit(
+                &genuine,
+                TerminationSignal::Term,
+                Duration::from_secs(2),
+            );
+            assert_eq!(status, ExitConfirmation::Exited);
+        }));
+
+        let _ = child.kill();
+        let _ = child.wait();
+
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
     }
 }
