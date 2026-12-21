@@ -1,22 +1,18 @@
-/* Brand accent matching the PortWatch logo (#ffa348 -> #e66100) */
-:root {
-  --accent-bg-color: #e66100;
-  --accent-fg-color: #ffffff;
-}
-
+/* Follow the native GNOME / libadwaita system accent color automatically */
 .port-number {
+  color: var(--accent-color);
   font-variant-numeric: tabular-nums;
   font-weight: 700;
 }
 
 .filter-bar button:checked {
-  background-color: #e66100;
-  color: #ffffff;
+  background-color: var(--accent-bg-color);
+  color: var(--accent-fg-color);
   font-weight: 600;
 }
 
 .filter-bar button:checked:hover {
-  background-color: #f5730c;
+  filter: brightness(1.08);
 }
 
 .scope-badge {
@@ -47,12 +43,12 @@ button.theme-card .theme-preview {
 }
 
 button.theme-card:hover .theme-preview {
-  border-color: color-mix(in srgb, #e66100 60%, transparent);
+  border-color: color-mix(in srgb, var(--accent-bg-color) 60%, transparent);
 }
 
 button.theme-card:checked .theme-preview {
-  border-color: #e66100;
-  box-shadow: 0 0 0 1px #e66100;
+  border-color: var(--accent-bg-color);
+  box-shadow: 0 0 0 1px var(--accent-bg-color);
 }
 
 .theme-preview-system {
@@ -68,8 +64,8 @@ button.theme-card:checked .theme-preview {
 }
 
 .theme-check {
-  background-color: #e66100;
-  color: #ffffff;
+  background-color: var(--accent-bg-color);
+  color: var(--accent-fg-color);
   border-radius: 9999px;
   min-width: 22px;
   min-height: 22px;

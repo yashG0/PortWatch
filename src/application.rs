@@ -107,34 +107,15 @@ impl PortwatchApplication {
     }
 
     fn load_css(&self) {
-        let Some(display) = gtk::gdk::Display::default() else {
-            return;
-        };
-
-        let base_provider = gtk::CssProvider::new();
-        base_provider.load_from_resource("/me/yashgaurkar/PortWatch/style.css");
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &base_provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-
-        let tone_provider = gtk::CssProvider::new();
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &tone_provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
-        );
-
-        let style_mgr = adw::StyleManager::default();
-        let apply_tone = move |mgr: &adw::StyleManager| {
-            let accent = if mgr.is_dark() { "#ffa348" } else { "#c64600" };
-            tone_provider.load_from_string(&format!(
-                ":root {{ --accent-color: {accent}; }} .port-number {{ color: {accent}; }}"
-            ));
-        };
-        apply_tone(&style_mgr);
-        style_mgr.connect_dark_notify(apply_tone);
+        if let Some(display) = gtk::gdk::Display::default() {
+            let provider = gtk::CssProvider::new();
+            provider.load_from_resource("/me/yashgaurkar/PortWatch/style.css");
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
     }
 
     fn settings_with_theme_key(&self) -> Option<gio::Settings> {
