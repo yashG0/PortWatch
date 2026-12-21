@@ -74,6 +74,22 @@ fn row_subtitle_for_process(proc: &ProcessInfo) -> String {
     proc.cmdline.clone()
 }
 
+fn browser_url_for_entry(entry: &DisplayEntry) -> Option<String> {
+    let eligible: Vec<&ListenerSocket> = entry
+        .sockets
+        .iter()
+        .filter(|s| matches!(s.bind_scope, BindScope::Loopback | BindScope::AllInterfaces))
+        .collect();
+    if eligible.is_empty() {
+        return None;
+    }
+    if eligible.iter().any(|s| s.protocol == Protocol::Tcp4) {
+        Some(format!("http://127.0.0.1:{}", entry.port()))
+    } else {
+        Some(format!("http://[::1]:{}", entry.port()))
+    }
+}
+
 fn scope_tag(scope: BindScope) -> u8 {
     match scope {
         BindScope::Loopback => 0,
@@ -637,25 +653,6 @@ impl PortwatchWindow {
 
         let page = adw::PreferencesPage::new();
 
-        let sock_group = adw::PreferencesGroup::builder()
-            .title("Socket Details")
-            .build();
-        sock_group.add(&Self::detail_row("Exposure Scope", scope));
-        for sock in &entry.sockets {
-            let proto = match sock.protocol {
-                Protocol::Tcp4 => "TCP4",
-                Protocol::Tcp6 => "TCP6",
-            };
-            sock_group.add(&Self::detail_row(
-                &format!("{} Endpoint", proto),
-                &format!(
-                    "{}:{} • inode {} • uid {}",
-                    sock.local_addr, sock.port, sock.inode, sock.uid
-                ),
-            ));
-        }
-        page.add(&sock_group);
-
         let group_title = if entry.processes.len() > 1 {
             format!("Owning Processes ({})", entry.processes.len())
         } else {
@@ -665,35 +662,63 @@ impl PortwatchWindow {
             .title(group_title)
             .build();
 
+        let browser_url = browser_url_for_entry(entry);
+
         if entry.processes.is_empty() {
             proc_group.add(&Self::detail_row(
                 "Restricted Process",
                 "Owned by another user. Click 'Show System Processes' on the main banner to inspect via PolicyKit.",
             ));
+            if let Some(url) = &browser_url {
+                let open_btn = self.make_open_browser_button(url);
+                let btn_box = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .halign(gtk::Align::End)
+                    .margin_top(8)
+                    .build();
+                btn_box.append(&open_btn);
+                proc_group.add(&btn_box);
+            }
         } else {
             for proc in &entry.processes {
-                proc_group.add(&Self::detail_row(
+                proc_group.add(&self.copy_detail_row(
                     "Process / PID",
                     &format!("{} (PID {})", proc.comm, proc.pid),
+                    &proc.pid.to_string(),
+                    "Copy PID",
                 ));
-                proc_group.add(&Self::detail_row("Command Line", &proc.cmdline));
+                if let Some(unit) = &proc.systemd_unit {
+                    proc_group.add(&Self::detail_row("Systemd Unit", unit));
+                }
+                if let Some(cwd) = &proc.cwd {
+                    let cwd_str = cwd.display().to_string();
+                    proc_group.add(&self.copy_detail_row(
+                        "Folder",
+                        &cwd_str,
+                        &cwd_str,
+                        "Copy folder path",
+                    ));
+                }
+                if let Some(exe) = &proc.exe {
+                    let exe_str = exe.display().to_string();
+                    proc_group.add(&self.copy_detail_row(
+                        "Executable",
+                        &exe_str,
+                        &exe_str,
+                        "Copy executable path",
+                    ));
+                }
+                proc_group.add(&self.copy_detail_row(
+                    "Command Line",
+                    &proc.cmdline,
+                    &proc.cmdline,
+                    "Copy command line",
+                ));
                 if !proc.parent_chain.is_empty() {
                     proc_group.add(&Self::detail_row(
                         "Parent Process Tree",
                         &proc.parent_chain.join(" → "),
                     ));
-                }
-                if let Some(cwd) = &proc.cwd {
-                    proc_group.add(&Self::detail_row(
-                        "Working Directory",
-                        &cwd.display().to_string(),
-                    ));
-                }
-                if let Some(exe) = &proc.exe {
-                    proc_group.add(&Self::detail_row("Executable", &exe.display().to_string()));
-                }
-                if let Some(unit) = &proc.systemd_unit {
-                    proc_group.add(&Self::detail_row("Systemd Unit", unit));
                 }
 
                 let btn_box = gtk::Box::builder()
@@ -703,6 +728,10 @@ impl PortwatchWindow {
                     .margin_top(8)
                     .margin_bottom(12)
                     .build();
+
+                if let Some(url) = &browser_url {
+                    btn_box.append(&self.make_open_browser_button(url));
+                }
 
                 let term_label = if entry.processes.len() > 1 {
                     format!("Stop Process (PID {})", proc.pid)
@@ -758,9 +787,83 @@ impl PortwatchWindow {
         }
 
         page.add(&proc_group);
+
+        let sock_group = adw::PreferencesGroup::builder()
+            .title("Network")
+            .build();
+        sock_group.add(&Self::detail_row("Exposure Scope", scope));
+
+        let expander = adw::ExpanderRow::builder()
+            .title("Socket Details (Inode & UID)")
+            .subtitle(format!(
+                "{} listening endpoint{}",
+                entry.sockets.len(),
+                if entry.sockets.len() == 1 { "" } else { "s" }
+            ))
+            .expanded(false)
+            .build();
+        for sock in &entry.sockets {
+            let proto = match sock.protocol {
+                Protocol::Tcp4 => "TCP4",
+                Protocol::Tcp6 => "TCP6",
+            };
+            expander.add_row(&Self::detail_row(
+                &format!("{} {}:{}", proto, sock.local_addr, sock.port),
+                &format!("inode {} • uid {}", sock.inode, sock.uid),
+            ));
+        }
+        sock_group.add(&expander);
+        page.add(&sock_group);
+
         toolbar.set_content(Some(&page));
         dialog.set_child(Some(&toolbar));
         dialog.present(Some(self));
+    }
+
+    fn make_open_browser_button(&self, url: &str) -> gtk::Button {
+        let btn = gtk::Button::builder()
+            .label("Open in Browser")
+            .tooltip_text(url)
+            .build();
+        let url_owned = url.to_string();
+        let window = self.clone();
+        btn.connect_clicked(move |_| {
+            if let Err(err) = gio::AppInfo::launch_default_for_uri(&url_owned, gio::AppLaunchContext::NONE) {
+                window
+                    .imp()
+                    .toast_overlay
+                    .add_toast(adw::Toast::new(&format!("Failed to open browser: {err}")));
+            }
+        });
+        btn
+    }
+
+    fn copy_detail_row(
+        &self,
+        title: &str,
+        value: &str,
+        copy_value: &str,
+        tooltip: &str,
+    ) -> adw::ActionRow {
+        let row = Self::detail_row(title, value);
+        let copy_btn = gtk::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text(tooltip)
+            .valign(gtk::Align::Center)
+            .build();
+        copy_btn.add_css_class("flat");
+        let text = copy_value.to_string();
+        let label = title.to_string();
+        let window = self.clone();
+        copy_btn.connect_clicked(move |_| {
+            window.clipboard().set_text(&text);
+            window
+                .imp()
+                .toast_overlay
+                .add_toast(adw::Toast::new(&format!("Copied {label}")));
+        });
+        row.add_suffix(&copy_btn);
+        row
     }
 
     fn detail_row(title: &str, value: &str) -> adw::ActionRow {
@@ -1066,5 +1169,57 @@ mod tests {
         p.systemd_unit = None;
         p.cwd = None;
         assert_eq!(row_subtitle_for_process(&p), "node server.js");
+    }
+
+    #[test]
+    fn browser_url_only_for_loopback_or_all_interfaces() {
+        let local_v4 = DisplayEntry {
+            sockets: vec![
+                make_entry(Protocol::Tcp4, 5173, 1000, 1, BindScope::Loopback, &[1]).socket,
+            ],
+            processes: vec![],
+        };
+        assert_eq!(
+            browser_url_for_entry(&local_v4),
+            Some("http://127.0.0.1:5173".to_string())
+        );
+
+        let local_v6 = DisplayEntry {
+            sockets: vec![
+                make_entry(Protocol::Tcp6, 5173, 1000, 1, BindScope::Loopback, &[1]).socket,
+            ],
+            processes: vec![],
+        };
+        assert_eq!(
+            browser_url_for_entry(&local_v6),
+            Some("http://[::1]:5173".to_string())
+        );
+
+        let all_if = DisplayEntry {
+            sockets: vec![
+                make_entry(Protocol::Tcp4, 8080, 1000, 1, BindScope::AllInterfaces, &[1]).socket,
+            ],
+            processes: vec![],
+        };
+        assert_eq!(
+            browser_url_for_entry(&all_if),
+            Some("http://127.0.0.1:8080".to_string())
+        );
+
+        let lan_only = DisplayEntry {
+            sockets: vec![
+                make_entry(
+                    Protocol::Tcp4,
+                    8080,
+                    1000,
+                    1,
+                    BindScope::SpecificInterface,
+                    &[1],
+                )
+                .socket,
+            ],
+            processes: vec![],
+        };
+        assert_eq!(browser_url_for_entry(&lan_only), None);
     }
 }
