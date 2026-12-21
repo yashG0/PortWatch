@@ -545,7 +545,6 @@ impl PortwatchWindow {
     }
 
     fn build_entry_row(&self, entry: &DisplayEntry) -> adw::ActionRow {
-        let primary = entry.primary_socket();
         let title = match entry.processes.as_slice() {
             [] => "System listener".to_string(),
             [p] => p.comm.clone(),
@@ -669,7 +668,7 @@ impl PortwatchWindow {
         if entry.processes.is_empty() {
             proc_group.add(&Self::detail_row(
                 "Restricted Process",
-                "Owned by another user. Click 'Relaunch as Root' on the main banner to inspect via PolicyKit.",
+                "Owned by another user. Click 'Show System Processes' on the main banner to inspect via PolicyKit.",
             ));
         } else {
             for proc in &entry.processes {

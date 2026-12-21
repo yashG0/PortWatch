@@ -52,7 +52,7 @@
         <child type="top">
           <object class="AdwBanner" id="privilege_banner">
             <property name="title" translatable="yes">Some listeners belong to other users (e.g. root or systemd).</property>
-            <property name="button-label" translatable="yes">Relaunch as Root</property>
+            <property name="button-label" translatable="yes">Show System Processes</property>
             <property name="revealed">False</property>
           </object>
         </child>
