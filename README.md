@@ -36,7 +36,7 @@ PortWatch replaces that terminal ritual with a fast, unprivileged GNOME app and 
 - **Smart Dual-Stack Merging** — Merges IPv4/IPv6 rows only when port, owner PIDs, and exposure scope all match (or port, UID, and scope for unreadable system listeners — without assuming a single process). Every endpoint and inode stays visible in the inspector.
 - **Scannable List Layout** — Right-aligned fixed-width numeric port prefix, plain-text process title (`use_markup(false)`), and a single-line subtitle showing the `systemd` unit or project folder name.
 - **Focused Process Inspector** — Process details, folder, **Open in Browser** (for loopback and all-interface ports), **Stop Process**, and **Force Kill (SIGKILL)** right at the top; one-click copy buttons for PID, folder, executable, and command line; socket endpoints, inodes, and UIDs tucked inside a collapsed `AdwExpanderRow`.
-- **Clean Chrome & Live States** — Single refresh button in the header bar, **Auto-refresh** (2s, non-blocking) tucked in the main menu, `All` / `Exposed` / `Local` filters with tooltips, and `AdwStatusPage` views for empty filter results and scan errors.
+- **Clean Chrome, Theme & Live States** — Single refresh button in the header bar, **Auto-refresh** (2s, non-blocking) in the main menu, **Preferences → Appearance** visual theme cards (`System` / `Light` / `Dark`) following your native GNOME accent color, `All` / `Exposed` / `Local` filters with tooltips, and `AdwStatusPage` views for empty results and scan errors.
 - **Graceful Polkit Elevation** — Click **Show System Processes** to inspect system listeners via `pkexec`. Canceling the prompt keeps your current list intact with a single non-intrusive toast.
 
 ### Headless Core & CLI (`portwatch-core` + `portwatch-cli`)
