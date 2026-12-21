@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist gettext-domain="portwatch">
-	<schema id="me.yashgaurkar.PortWatch" path="/me/yashgaurkar/PortWatch/">
-	</schema>
+  <schema id="me.yashgaurkar.PortWatch" path="/me/yashgaurkar/PortWatch/">
+    <key name="color-scheme" type="s">
+      <default>'system'</default>
+      <summary>Color scheme preference</summary>
+      <description>Preferred appearance mode: 'system', 'light', or 'dark'.</description>
+    </key>
+  </schema>
 </schemalist>

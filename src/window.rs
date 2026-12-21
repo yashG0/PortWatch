@@ -655,6 +655,7 @@ impl PortwatchWindow {
             .build();
         port_label.add_css_class("numeric");
         port_label.add_css_class("heading");
+        port_label.add_css_class("port-number");
         row.add_prefix(&port_label);
 
         let (scope_label, css_class) = match entry.bind_scope() {
@@ -665,6 +666,7 @@ impl PortwatchWindow {
 
         let badge = gtk::Label::new(Some(scope_label));
         badge.add_css_class("caption-heading");
+        badge.add_css_class("scope-badge");
         badge.add_css_class(css_class);
         badge.set_valign(gtk::Align::Center);
         badge.set_margin_end(6);

@@ -62,6 +62,7 @@
                         <property name="halign">center</property>
                         <style>
                           <class name="linked"/>
+                          <class name="filter-bar"/>
                         </style>
                         <child>
                           <object class="GtkToggleButton" id="filter_all_btn">
@@ -121,6 +122,24 @@
         <attribute name="label" translatable="yes">Auto-refresh</attribute>
         <attribute name="action">win.auto-refresh</attribute>
       </item>
+      <submenu>
+        <attribute name="label" translatable="yes">Theme</attribute>
+        <item>
+          <attribute name="label" translatable="yes">Follow System</attribute>
+          <attribute name="action">app.theme</attribute>
+          <attribute name="target">system</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Light</attribute>
+          <attribute name="action">app.theme</attribute>
+          <attribute name="target">light</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Dark</attribute>
+          <attribute name="action">app.theme</attribute>
+          <attribute name="target">dark</attribute>
+        </item>
+      </submenu>
     </section>
     <section>
       <item>
