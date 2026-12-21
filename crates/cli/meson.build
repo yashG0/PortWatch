@@ -7,6 +7,7 @@ cli_built_bin = cli_target_dir / 'debug' / 'portwatch-cli'
 portwatch_cli = custom_target(
   'portwatch-cli',
   build_by_default: true,
+  build_always_stale: true,
   output: 'portwatch-cli',
   console: true,
   install: true,
