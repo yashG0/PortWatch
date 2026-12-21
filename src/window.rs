@@ -62,6 +62,10 @@ fn snapshot_keys(entries: &[PortEntry]) -> HashSet<SocketKey> {
         .collect()
 }
 
+fn is_user_socket(uid: u32, my_uid: u32) -> bool {
+    uid == my_uid
+}
+
 fn current_uid() -> u32 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
@@ -149,9 +153,12 @@ mod imp {
         #[template_child]
         pub toast_overlay: TemplateChild<adw::ToastOverlay>,
         #[template_child]
-        pub listeners_group: TemplateChild<adw::PreferencesGroup>,
+        pub user_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub system_group: TemplateChild<adw::PreferencesGroup>,
 
-        pub rows: RefCell<Vec<adw::ActionRow>>,
+        pub user_rows: RefCell<Vec<adw::ActionRow>>,
+        pub system_rows: RefCell<Vec<adw::ActionRow>>,
         pub entries: RefCell<Vec<PortEntry>>,
         pub timer_source: RefCell<Option<glib::SourceId>>,
         pub scan_in_flight: Arc<AtomicBool>,
@@ -170,8 +177,10 @@ mod imp {
                 filter_exposed_btn: TemplateChild::default(),
                 filter_local_btn: TemplateChild::default(),
                 toast_overlay: TemplateChild::default(),
-                listeners_group: TemplateChild::default(),
-                rows: RefCell::new(Vec::new()),
+                user_group: TemplateChild::default(),
+                system_group: TemplateChild::default(),
+                user_rows: RefCell::new(Vec::new()),
+                system_rows: RefCell::new(Vec::new()),
                 entries: RefCell::new(Vec::new()),
                 timer_source: RefCell::new(None),
                 scan_in_flight: Arc::new(AtomicBool::new(false)),
@@ -375,28 +384,36 @@ impl PortwatchWindow {
             "all"
         };
 
-        for row in imp.rows.borrow_mut().drain(..) {
-            imp.listeners_group.remove(&row);
+        for row in imp.user_rows.borrow_mut().drain(..) {
+            imp.user_group.remove(&row);
+        }
+        for row in imp.system_rows.borrow_mut().drain(..) {
+            imp.system_group.remove(&row);
         }
 
+        let my_uid = current_uid();
         let entries = imp.entries.borrow();
-        let mut visible_count = 0usize;
+        let mut user_count = 0usize;
+        let mut system_count = 0usize;
 
         for entry in entries.iter() {
             if !Self::matches_scope(entry, scope_mode) || !Self::matches_query(entry, &query) {
                 continue;
             }
-            visible_count += 1;
             let row = self.build_entry_row(entry);
-            imp.listeners_group.add(&row);
-            imp.rows.borrow_mut().push(row);
+            if is_user_socket(entry.socket.uid, my_uid) {
+                user_count += 1;
+                imp.user_group.add(&row);
+                imp.user_rows.borrow_mut().push(row);
+            } else {
+                system_count += 1;
+                imp.system_group.add(&row);
+                imp.system_rows.borrow_mut().push(row);
+            }
         }
 
-        imp.listeners_group.set_description(Some(&format!(
-            "{} listening socket{} shown • Click a row to inspect process tree",
-            visible_count,
-            if visible_count == 1 { "" } else { "s" }
-        )));
+        imp.user_group.set_visible(user_count > 0);
+        imp.system_group.set_visible(system_count > 0);
     }
 
     fn matches_scope(entry: &PortEntry, scope_mode: &str) -> bool {
@@ -900,5 +917,12 @@ mod tests {
                 "--force"
             ]
         );
+    }
+
+    #[test]
+    fn classifies_user_vs_system_sockets_by_uid() {
+        assert!(is_user_socket(1000, 1000));
+        assert!(!is_user_socket(0, 1000));
+        assert!(!is_user_socket(999, 1000));
     }
 }
