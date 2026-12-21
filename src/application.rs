@@ -98,7 +98,7 @@ impl PortwatchApplication {
     fn show_about(&self) {
         let window = self.active_window().unwrap();
         let about = adw::AboutDialog::builder()
-            .application_name("Portwatch")
+            .application_name("PortWatch")
             .application_icon("me.yashgaurkar.PortWatch")
             .developer_name("Yash Gaurkar")
             .version(VERSION)

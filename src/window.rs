@@ -689,7 +689,7 @@ impl PortwatchWindow {
         let dialog = adw::Dialog::builder()
             .title(format!("Port :{} Inspector", entry.port()))
             .content_width(520)
-            .content_height(460)
+            .content_height(540)
             .build();
 
         let toolbar = adw::ToolbarView::new();
@@ -742,27 +742,6 @@ impl PortwatchWindow {
                         &cwd_str,
                         &cwd_str,
                         "Copy folder path",
-                    ));
-                }
-                if let Some(exe) = &proc.exe {
-                    let exe_str = exe.display().to_string();
-                    proc_group.add(&self.copy_detail_row(
-                        "Executable",
-                        &exe_str,
-                        &exe_str,
-                        "Copy executable path",
-                    ));
-                }
-                proc_group.add(&self.copy_detail_row(
-                    "Command Line",
-                    &proc.cmdline,
-                    &proc.cmdline,
-                    "Copy command line",
-                ));
-                if !proc.parent_chain.is_empty() {
-                    proc_group.add(&Self::detail_row(
-                        "Parent Process Tree",
-                        &proc.parent_chain.join(" → "),
                     ));
                 }
 
@@ -828,6 +807,28 @@ impl PortwatchWindow {
                 btn_box.append(&term_btn);
                 btn_box.append(&kill_btn);
                 proc_group.add(&btn_box);
+
+                if let Some(exe) = &proc.exe {
+                    let exe_str = exe.display().to_string();
+                    proc_group.add(&self.copy_detail_row(
+                        "Executable",
+                        &exe_str,
+                        &exe_str,
+                        "Copy executable path",
+                    ));
+                }
+                proc_group.add(&self.copy_detail_row(
+                    "Command Line",
+                    &proc.cmdline,
+                    &proc.cmdline,
+                    "Copy command line",
+                ));
+                if !proc.parent_chain.is_empty() {
+                    proc_group.add(&Self::detail_row(
+                        "Parent Process Tree",
+                        &proc.parent_chain.join(" → "),
+                    ));
+                }
             }
         }
 
@@ -845,6 +846,7 @@ impl PortwatchWindow {
                 entry.sockets.len(),
                 if entry.sockets.len() == 1 { "" } else { "s" }
             ))
+            .use_markup(false)
             .expanded(false)
             .build();
         for sock in &entry.sockets {
