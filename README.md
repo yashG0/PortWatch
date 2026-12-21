@@ -1,60 +1,71 @@
-# 🔌 PortWatch
+<div align="center">
 
-![Rust](https://img.shields.io/badge/Rust-2021%2B-000000?logo=rust&logoColor=white)
-![GTK4](https://img.shields.io/badge/GTK4-4.14%2B-4A86CF?logo=gtk&logoColor=white)
-![libadwaita](https://img.shields.io/badge/libadwaita-1.6%2B-3584E4?logo=gnome&logoColor=white)
-![Linux](https://img.shields.io/badge/Linux-Kernel%205.3%2B-FCC624?logo=linux&logoColor=black)
-![Meson](https://img.shields.io/badge/Meson-Build-2C3E50?logo=meson&logoColor=white)
-![Version](https://img.shields.io/badge/version-1.1.1-brightgreen)
+<img src="src/icons/scalable/apps/me.yashgaurkar.PortWatch.svg" width="96" height="96" alt="PortWatch logo" />
+
+# PortWatch
 
 **See what is holding your port, and free it safely.**
 
-A local-first Linux port and process inspector built with **Rust**, **GTK4**, and **libadwaita**, paired with a PolicyKit-isolated CLI sharing the same headless core.
+A native Linux TCP port and process inspector built with **Rust**, **GTK4**, and **libadwaita** — paired with a PolicyKit-isolated CLI sharing the same headless core.
+
+[![Version](https://img.shields.io/badge/version-1.2.0-2ec27e?style=flat-square)](Cargo.toml)
+[![Rust](https://img.shields.io/badge/Rust-2021-000000?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
+[![GTK4](https://img.shields.io/badge/GTK4-4.14%2B-4A86CF?style=flat-square&logo=gtk&logoColor=white)](https://gtk.org)
+[![libadwaita](https://img.shields.io/badge/libadwaita-1.6%2B-3584E4?style=flat-square&logo=gnome&logoColor=white)](https://gnome.pages.gitlab.gnome.org/libadwaita/)
+[![Linux](https://img.shields.io/badge/Linux-5.3%2B-FCC624?style=flat-square&logo=linux&logoColor=black)](https://kernel.org)
+[![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square)](COPYING)
+
+[Features](#features) · [Architecture](#architecture) · [Installation](#installation) · [CLI Usage](#cli-usage) · [Security](#security-model) · [Development](#development)
+
+</div>
 
 ---
 
-## 💡 Why PortWatch?
+## Why PortWatch?
 
-Every backend developer eventually hits `Address already in use (os error 98)` and runs `ss -ltnp | grep 8000` or `lsof -i :5432` just to see what is holding a port and kill it.
+Every backend developer eventually hits `Address already in use (os error 98)` and reaches for `ss -ltnp | grep 8000` or `lsof -i :5432`.
 
-PortWatch turns that terminal ritual into a **fast, glanceable, native GNOME utility**—showing which project directory or `systemd` unit owns every listening TCP port and letting you terminate processes without PID-reuse race conditions or running the GUI as root.
-
----
-
-## ✨ Key Features
-
-- 🔍 **Direct `/proc` Inspection:** Parses `/proc/net/tcp` and `/proc/net/tcp6` (`TCP_LISTEN` state `0A`) and correlates socket inodes to `/proc/<pid>/fd/*` with zero external daemons.
-- 📂 **Rich Developer Context:** Surfaces PID, full command line, executable path (`exe`), current working directory (`cwd`), parent process tree, kernel socket inode, and managing `systemd` unit (`/proc/<pid>/cgroup`).
-- 🌐 **Bind-Scope Awareness & Filtering:** Clearly distinguishes safe `Local` loopback listeners (`127.0.0.0/8` / `::1`) from services exposed on `All Interfaces` (`0.0.0.0` / `::`) or specific LAN interfaces, with one-click filter pills (`All Sockets`, `Exposed`, `Local Loopback`) and live search.
-- 🔐 **Polkit Privilege Isolation:** Keeps the GTK4 / libadwaita GUI completely unprivileged and elevates only `portwatch-cli` via PolicyKit (`me.yashgaurkar.portwatch.policy`) when inspecting or terminating system-owned sockets.
-- ⏱️ **Non-Blocking Live Auto-Refresh:** Optional 2-second auto-refresh toggle backed by `gio::spawn_blocking` and socket-key diffing so background `/proc` scans never block the UI thread or interrupt focus.
-- 🛡️ **Zero-Race Safe Termination (`pidfd` + Identity Guards):** Opens a Linux process file descriptor (`pidfd_open`), verifies `start_time` from `/proc/<pid>/stat` and kernel socket inode ownership, and delivers `SIGTERM` or `SIGKILL` via `pidfd_send_signal` with exit polling.
-- 🚧 **Critical System & Cross-User Safety Guards:** Blocks termination of PID `<= 1`, PortWatch itself, kernel threads (`PF_KTHREAD`), and critical system daemons (`dbus`, `systemd-logind`, display managers), with typed-port confirmation for cross-user targets.
-- 💻 **Headless Core + Scriptable CLI:** All `/proc` parsing, mapping, and `pidfd` signaling lives in `portwatch-core` with zero GTK dependencies, powering both the desktop UI and `portwatch-cli` (including structured `--json` output).
+PortWatch replaces that terminal ritual with a fast, unprivileged GNOME app and scriptable CLI that show **which project folder or `systemd` unit owns each listening TCP port** — and let you stop processes safely without PID-reuse race conditions or running the GUI as root.
 
 ---
 
-## 🏗️ Architecture
+## Features
 
-PortWatch enforces a strict boundary between low-level Linux `/proc` inspection, PolicyKit privilege elevation, and the native GTK4 desktop shell:
+### Native Desktop App (GTK4 + libadwaita)
+- **Clear Ownership Separation** — Splits listeners into **Your processes** and **System** groups (`AdwPreferencesGroup`), automatically hiding empty groups and applying filters and search to both.
+- **Smart Dual-Stack Merging** — Merges IPv4/IPv6 rows only when port, owner PIDs, and exposure scope all match (or port, UID, and scope for unreadable system listeners — without assuming a single process). Every endpoint and inode stays visible in the inspector.
+- **Scannable List Layout** — Right-aligned fixed-width numeric port prefix, plain-text process title (`use_markup(false)`), and a single-line subtitle showing the `systemd` unit or project folder name.
+- **Focused Process Inspector** — Process details, folder, **Open in Browser** (for loopback and all-interface ports), **Stop Process**, and **Force Kill (SIGKILL)** right at the top; one-click copy buttons for PID, folder, executable, and command line; socket endpoints, inodes, and UIDs tucked inside a collapsed `AdwExpanderRow`.
+- **Clean Chrome & Live States** — Single refresh button in the header bar, **Auto-refresh** (2s, non-blocking) tucked in the main menu, `All` / `Exposed` / `Local` filters with tooltips, and `AdwStatusPage` views for empty filter results and scan errors.
+- **Graceful Polkit Elevation** — Click **Show System Processes** to inspect system listeners via `pkexec`. Canceling the prompt keeps your current list intact with a single non-intrusive toast.
+
+### Headless Core & CLI (`portwatch-core` + `portwatch-cli`)
+- **Direct `/proc` Scanning** — Parses `/proc/net/tcp` and `/proc/net/tcp6` (`TCP_LISTEN` state `0A`) and maps every socket inode to **all** PIDs holding it via `/proc/<pid>/fd/*` (including forked children and shared sockets).
+- **Accurate `systemd` Unit Detection** — Extracts the deepest non-`user@*` `.service` from `/proc/<pid>/cgroup` so desktop/user processes aren't mislabeled as `user@1000.service`.
+- **Ambiguity-Safe `kill --port`** — Refuses to signal if more than one distinct PID matches a port (including shared socket inodes) and lists every matching PID so you can target the right one explicitly.
+- **JSON Output** — `portwatch-cli list --json` outputs structured snapshots for scripts and the GUI's privileged helper bridge.
+
+---
+
+## Architecture
 
 ```mermaid
 flowchart TB
-    subgraph Kernel["🐧 Linux Kernel (/proc & Syscalls)"]
-        ProcNet["/proc/net/tcp & tcp6\n(Local addr, state 0A, uid, inode)"]
-        ProcPid["/proc/<pid>/fd/* & metadata\n(comm, cmdline, exe, cwd, stat, cgroup)"]
-        Pidfd["pidfd_open + pidfd_send_signal\n(Verified start_time & inode, SIGTERM/SIGKILL)"]
+    subgraph Kernel["Linux Kernel (/proc & Syscalls)"]
+        ProcNet["/proc/net/tcp & tcp6\nlocal addr · state 0A · uid · inode"]
+        ProcPid["/proc/<pid>/*\nfd · comm · cmdline · exe · cwd · stat · cgroup"]
+        Pidfd["pidfd_open + pidfd_send_signal\nverified start_time & inode · SIGTERM / SIGKILL"]
     end
 
-    subgraph Core["🦀 portwatch-core (Headless Rust Library)"]
-        Parser["Endian-Safe TCP4/TCP6 Parser"]
-        Mapper["Inode → PID Resolver & Scope Classifier"]
-        Guard["Verified pidfd Signal Dispatcher & Safety Guards"]
+    subgraph Core["portwatch-core (headless Rust library)"]
+        Parser["TCP4/TCP6 Parser"]
+        Mapper["Multi-PID Inode Mapper & Scope Classifier"]
+        Guard["Guard (live cgroup unit) & pidfd Dispatcher"]
     end
 
-    subgraph Frontends["🖥️ Consumers"]
-        CLI["⌨️ portwatch-cli\nlist [--json], --port <PORT>, kill (--port <PORT> | <PID>) [--force]"]
-        GUI["🎨 portwatch (Unprivileged GTK4 + libadwaita)\nAdwApplicationWindow + PolicyKit Helper Bridge"]
+    subgraph Frontends["Frontends"]
+        CLI["portwatch-cli\nlist [--json] · --port <PORT> · kill"]
+        GUI["portwatch (unprivileged GTK4 + libadwaita)\nYour processes / System · Inspector"]
     end
 
     ProcNet --> Parser
@@ -64,127 +75,121 @@ flowchart TB
     Guard --> Pidfd
     Guard --> CLI
     Guard --> GUI
-    GUI -.->|"pkexec (System Sockets Only)"| CLI
+    GUI -.->|"pkexec (pid, start-time, inode)"| CLI
 ```
 
 ---
 
-## 📁 Repository Layout
+## Security Model
 
-```text
-portwatch/
-├── Cargo.toml                                        # Cargo workspace configuration
-├── meson.build                                       # Top-level Meson build orchestrator
-├── crates/
-│   ├── core/                                         # Headless system & /proc logic (zero GTK)
-│   │   ├── Cargo.toml
-│   │   ├── src/
-│   │   │   └── lib.rs                                # TCP4/6 parser, /proc mapper, pidfd killer
-│   │   └── tests/fixtures/                           # Captured /proc/net/tcp* unit test fixtures
-│   └── cli/                                          # Terminal & Polkit helper binary (portwatch-cli)
-│       ├── Cargo.toml
-│       ├── meson.build                               # Meson build & install rule for portwatch-cli
-│       └── src/
-│           └── main.rs
-├── src/                                              # GTK4 + libadwaita desktop application
-│   ├── main.rs
-│   ├── application.rs
-│   ├── window.rs                                     # Socket list, filters, auto-refresh, inspector
-│   ├── window.ui                                     # Composite template UI definition
-│   ├── portwatch.gresource.xml                       # Embedded UI & icon resources
-│   └── icons/scalable/apps/
-│       └── me.yashgaurkar.PortWatch.svg              # Custom vector application icon
-└── data/                                             # .desktop launcher, Polkit policy, metainfo, icons
-```
-
----
-
-## 🔒 Security & Design Principles
-
-| Principle | How PortWatch Enforces It |
+| Guarantee | Implementation |
 | :--- | :--- |
-| **Unprivileged GUI** | The GTK4 / libadwaita interface never runs as root; only `portwatch-cli` is elevated via PolicyKit when needed. |
-| **Never Guess Ownership** | Sockets owned by other users without elevated permissions are explicitly marked (`has_unowned_sockets`) with a clear banner prompt. |
-| **Race-Free Verified Signaling** | Uses `pidfd_open` + `pidfd_send_signal` after verifying process `start_time` and socket inode ownership so signals never hit a recycled PID. |
-| **System & Cross-User Guards** | Refuses to signal PID `<= 1`, kernel threads (`PF_KTHREAD`), PortWatch itself, or critical session/D-Bus daemons, and requires typed-port confirmation for cross-user targets. |
-| **Confirmation & Unit Warnings** | Every `SIGTERM` and `SIGKILL` action requires confirmation displaying the full command line and `systemd` unit restart warning. |
+| **Unprivileged GUI** | The desktop app never runs as root. Only `portwatch-cli` is elevated through PolicyKit (`me.yashgaurkar.portwatch.policy`). |
+| **No Port Re-Resolution on Privileged Kill** | The GUI passes `pid`, `--start-time`, and `--inode` directly to `pkexec portwatch-cli kill`; the CLI verifies all three post-`pidfd_open`. |
+| **Zero-Race Signaling** | Uses Linux `pidfd_open` + `pidfd_send_signal` and polls `pidfd` until exit confirmation so a recycled PID is never signaled. |
+| **Live Guard Verification** | Refuses PID `<= 1`, PortWatch itself, kernel threads (`PF_KTHREAD`), and critical units (`dbus`, `dbus-broker`, `systemd-logind`, display managers) derived **inside the guard** from `/proc/<pid>/cgroup`. |
+| **Explicit Confirmation** | Stop/Force Kill actions live only inside the inspector (no quick-kill X on list rows), show unit restart warnings, and require typing the port for cross-user targets. |
 
 ---
 
-## 🚀 Building & Installing
+## Installation
 
-### 1. Install System Dependencies
+### Prerequisites
 
-**Arch Linux / CachyOS:**
-```fish
-sudo pacman -S --needed base-devel rust meson ninja pkgconf gtk4 libadwaita polkit desktop-file-utils appstream
-```
+| Distribution | Command |
+| :--- | :--- |
+| **Arch / CachyOS** | `sudo pacman -S --needed base-devel rust meson ninja pkgconf gtk4 libadwaita polkit desktop-file-utils appstream` |
+| **Fedora** | `sudo dnf install gcc rust cargo meson ninja-build pkg-config gtk4-devel libadwaita-devel polkit desktop-file-utils libappstream-glib` |
+| **Ubuntu / Debian** | `sudo apt install build-essential rustc cargo meson ninja-build pkg-config libgtk-4-dev libadwaita-1-dev policykit-1 desktop-file-utils appstream` |
 
-**Fedora:**
-```fish
-sudo dnf install gcc rust cargo meson ninja-build pkg-config gtk4-devel libadwaita-devel polkit desktop-file-utils libappstream-glib
-```
+### Build & Install (Meson)
 
-### 2. Build & System-Install Both Binaries (Meson)
-
-Installing with `--prefix=/usr` places both `portwatch` and `portwatch-cli` in `/usr/bin` alongside the `.desktop` entry, icon, GSettings schema, and PolicyKit action (`/usr/share/polkit-1/actions/me.yashgaurkar.portwatch.policy`):
-
-```fish
+```bash
 meson setup _build --prefix=/usr
 meson compile -C _build
 sudo meson install -C _build
 ```
 
-Verify both installed commands:
-```fish
-which -a portwatch portwatch-cli
+Verify and launch:
+
+```bash
+which portwatch portwatch-cli
 portwatch
 ```
 
-*(In **GNOME Builder**, open the project with the **Host** build configuration and press **Ctrl+F5**.)*
+> **GNOME Builder:** Open the repository using the **Host** build configuration and press **Ctrl+F5**.
 
-### 3. CLI Usage & Core Tests
+---
 
-```fish
-# List all listening TCP4/TCP6 sockets
-portwatch-cli list
+## CLI Usage
 
-# Output structured JSON snapshot (useful for scripts & Polkit helper calls)
-portwatch-cli list --json
+| Command | Description |
+| :--- | :--- |
+| `portwatch-cli [list]` | List all listening TCP4/TCP6 sockets (one row per owning PID) |
+| `portwatch-cli list --json` | Emit structured JSON snapshot |
+| `portwatch-cli --port <PORT> [--json]` | Filter listeners by TCP port |
+| `portwatch-cli kill --port <PORT> [--force]` | Terminate a uniquely matched listener (refuses and lists PIDs if >1 matches) |
+| `portwatch-cli kill <PID> [--force]` | Terminate `<PID>` using `pidfd`, `start_time`, and live cgroup guards |
+| `portwatch-cli kill <PID> --start-time <TICKS> --inode <INODE> [--force]` | Verify exact process identity and socket inode without re-resolving by port |
 
-# Filter listeners by port number
-portwatch-cli --port 8080
+---
 
-# Safely terminate a listener by port or PID via pidfd (add --force for SIGKILL)
-portwatch-cli kill --port 8080 [--force]
-portwatch-cli kill <PID> [--force]
+## Project Layout
 
-# Run headless core unit and integration tests (no display server required)
-cargo test -p portwatch-core
+```text
+portwatch/
+├── Cargo.toml                  # Workspace manifest (v1.2.0)
+├── meson.build                 # Meson build orchestrator (v1.2.0)
+├── crates/
+│   ├── core/                   # Headless /proc parser, multi-PID mapper, pidfd guards
+│   │   ├── src/lib.rs
+│   │   └── tests/fixtures/
+│   └── cli/                    # CLI & PolicyKit helper binary (portwatch-cli)
+│       ├── src/main.rs
+│       ├── tests/identity_verification.rs
+│       └── meson.build
+├── src/                        # GTK4 + libadwaita desktop app
+│   ├── main.rs
+│   ├── application.rs
+│   ├── window.rs
+│   ├── window.ui
+│   ├── portwatch.gresource.xml
+│   └── icons/scalable/apps/me.yashgaurkar.PortWatch.svg
+└── data/                       # .desktop file, Polkit policy, metainfo, hicolor icons
 ```
 
 ---
 
-## 🗺️ Roadmap
+## Development
 
-- [x] **v0.1.0 — Core & CLI:** `/proc/net/tcp*` parsers, inode-to-PID mapping, `systemd` unit detection, `pidfd` termination, and `portwatch-cli`.
-- [x] **v0.2.0 — Native GTK4 Window:** `AdwApplicationWindow` socket list, live search bar, privilege warning banner, and `SIGTERM` confirmation dialog.
-- [x] **v0.3.0 — Process Inspector & Branding:** Process tree detail dialog (`cwd`, `exe`, parent chain, inode), `SIGKILL` controls, and embedded custom SVG icon.
-- [x] **v0.4.0 — Daily-Driver Controls:** Scope filter pills (`All Sockets`, `Exposed`, `Local Loopback`), 2-second auto-refresh toggle, and privilege elevation.
-- [x] **v1.0.0 — Production Release:** Complete documentation, desktop launcher integration, and hardened workspace release.
-- [x] **v1.1.0 & v1.1.1 — Polkit Isolation & Unified Meson Install:** PolicyKit CLI elevation (`me.yashgaurkar.portwatch.policy`), `portwatch-cli list --json` & `kill --port`, verified `pidfd` identity/safety guards, non-blocking UI scanner, and unified Meson install for both `portwatch` and `portwatch-cli`.
-- [ ] **v1.2.0 — Future Enhancements:** UDP listener support (`/proc/net/udp*`), project Git-root grouping, and desktop port watch notifications (`GNotification`).
+```bash
+# Run all unit and integration tests (uses child processes & fake data only)
+cargo test --workspace
 
----
-
-## ⚠️ Requirements & Limitations
-
-- **Linux Kernel 5.3+:** Required for `pidfd_open` and `pidfd_send_signal`.
-- **Network Namespaces:** `/proc/net/tcp*` reflects the host network namespace; processes inside unexposed container namespaces are not visible unless published to the host.
-- **PolicyKit Elevation:** Unprivileged scans show full process details for your current UID; use the GUI's PolicyKit elevation prompt (or run `sudo portwatch-cli list`) to inspect system/root listeners.
+# Lint and check formatting
+cargo clippy --workspace --all-targets
+cargo fmt --check
+```
 
 ---
 
-## 📄 License
+## Roadmap
 
-Licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`). See [COPYING](COPYING) for details.
+- [x] **v0.1 – v0.4** — Core `/proc` parser, `pidfd` signaling, GTK4 UI, inspector, filters, auto-refresh
+- [x] **v1.0 – v1.1.1** — Polkit isolation, JSON CLI, safety guards, unified Meson install
+- [x] **v1.2.0** — Multi-PID inode tracking, strict identity-verified privileged kills, ambiguity-safe `kill --port`, deepest non-`user@*` unit guard, redesigned GTK4/libadwaita UI & new logo
+- [ ] **v1.3.0** — UDP listener support (`/proc/net/udp*`), Git-root grouping, optional desktop notifications
+
+---
+
+## Requirements & Limitations
+
+- **Linux Kernel 5.3+** required for `pidfd_open` and `pidfd_send_signal`.
+- **Network Namespaces** — `/proc/net/tcp*` reflects the host namespace; unexposed container ports are not listed unless published to the host.
+- **Unprivileged Visibility** — Non-root scans only read process metadata for your UID; use **Show System Processes** (or `sudo portwatch-cli list`) to inspect system listeners.
+
+---
+
+## License
+
+Licensed under the **GNU General Public License v3.0 or later** ([COPYING](COPYING)).
