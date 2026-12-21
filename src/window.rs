@@ -60,6 +60,20 @@ impl DisplayEntry {
     }
 }
 
+fn row_subtitle_for_process(proc: &ProcessInfo) -> String {
+    if let Some(unit) = &proc.systemd_unit {
+        return unit.clone();
+    }
+    if let Some(cwd) = &proc.cwd {
+        if let Some(name) = cwd.file_name().and_then(|n| n.to_str()) {
+            if !name.is_empty() {
+                return name.to_string();
+            }
+        }
+    }
+    proc.cmdline.clone()
+}
+
 fn scope_tag(scope: BindScope) -> u8 {
     match scope {
         BindScope::Loopback => 0,
@@ -532,82 +546,51 @@ impl PortwatchWindow {
 
     fn build_entry_row(&self, entry: &DisplayEntry) -> adw::ActionRow {
         let primary = entry.primary_socket();
-        let proto_label = if entry.sockets.len() > 1 {
-            let mut tags = Vec::new();
-            for s in &entry.sockets {
-                let tag = match s.protocol {
-                    Protocol::Tcp4 => "TCP4",
-                    Protocol::Tcp6 => "TCP6",
-                };
-                if !tags.contains(&tag) {
-                    tags.push(tag);
-                }
-            }
-            tags.join(" + ")
-        } else {
-            match primary.protocol {
-                Protocol::Tcp4 => "TCP4".to_string(),
-                Protocol::Tcp6 => "TCP6".to_string(),
-            }
-        };
-
         let title = match entry.processes.as_slice() {
-            [] => format!(
-                ":{} — System / Other User (UID {})",
-                entry.port(),
-                entry.primary_uid()
-            ),
-            [p] => format!(":{} — {} (PID {})", entry.port(), p.comm, p.pid),
+            [] => "System listener".to_string(),
+            [p] => p.comm.clone(),
             many => {
-                let pid_list = many
-                    .iter()
-                    .map(|p| p.pid.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!(
-                    ":{} — {} processes (PID {})",
-                    entry.port(),
-                    many.len(),
-                    pid_list
-                )
+                let mut names: Vec<&str> = many.iter().map(|p| p.comm.as_str()).collect();
+                names.dedup();
+                if names.len() == 1 {
+                    format!("{} ({} processes)", names[0], many.len())
+                } else {
+                    format!("{} processes", many.len())
+                }
             }
         };
 
         let subtitle = match entry.processes.as_slice() {
-            [] => format!(
-                "{} ({}) • Click 'Relaunch as Root' above to inspect",
-                primary.local_addr, proto_label
-            ),
-            [p] => {
-                let unit_tag = p
-                    .systemd_unit
-                    .as_deref()
-                    .map(|u| format!(" • {u}"))
-                    .unwrap_or_default();
-                format!(
-                    "{} ({}){}\n{}",
-                    primary.local_addr, proto_label, unit_tag, p.cmdline
-                )
-            }
+            [] => format!("UID {}", entry.primary_uid()),
+            [p] => row_subtitle_for_process(p),
             many => {
-                let summary = many
+                let pids = many
                     .iter()
-                    .map(|p| format!("{} ({})", p.comm, p.pid))
+                    .map(|p| p.pid.to_string())
                     .collect::<Vec<_>>()
                     .join(", ");
-                format!(
-                    "{} ({}) • shared socket\n{}",
-                    primary.local_addr, proto_label, summary
-                )
+                format!("PIDs {pids}")
             }
         };
 
         let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(&title))
-            .subtitle(glib::markup_escape_text(&subtitle))
-            .subtitle_lines(2)
+            .title(title)
+            .subtitle(subtitle)
+            .subtitle_lines(1)
+            .use_markup(false)
             .activatable(true)
             .build();
+
+        let port_label = gtk::Label::builder()
+            .label(entry.port().to_string())
+            .width_chars(5)
+            .xalign(1.0)
+            .valign(gtk::Align::Center)
+            .margin_end(8)
+            .build();
+        port_label.add_css_class("numeric");
+        port_label.add_css_class("heading");
+        row.add_prefix(&port_label);
 
         let (scope_label, css_class) = match entry.bind_scope() {
             BindScope::Loopback => ("Local", "success"),
@@ -804,8 +787,9 @@ impl PortwatchWindow {
 
     fn detail_row(title: &str, value: &str) -> adw::ActionRow {
         let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(title))
-            .subtitle(glib::markup_escape_text(value))
+            .title(title)
+            .subtitle(value)
+            .use_markup(false)
             .subtitle_selectable(true)
             .build();
         row.add_css_class("property");
@@ -1082,5 +1066,27 @@ mod tests {
         assert_eq!(grouped[2].sockets.len(), 1);
         assert_eq!(grouped[3].sockets.len(), 2);
         assert_eq!(grouped[4].sockets.len(), 1);
+    }
+
+    #[test]
+    fn row_subtitle_prefers_unit_then_folder_name_then_cmdline() {
+        let mut p = ProcessInfo {
+            pid: 1,
+            comm: "node".to_string(),
+            cmdline: "node server.js".to_string(),
+            exe: None,
+            cwd: Some(PathBuf::from("/home/yash/Projects/myapp")),
+            parent_chain: vec![],
+            systemd_unit: None,
+            start_time: Some(1),
+        };
+        assert_eq!(row_subtitle_for_process(&p), "myapp");
+
+        p.systemd_unit = Some("myapp.service".to_string());
+        assert_eq!(row_subtitle_for_process(&p), "myapp.service");
+
+        p.systemd_unit = None;
+        p.cwd = None;
+        assert_eq!(row_subtitle_for_process(&p), "node server.js");
     }
 }
