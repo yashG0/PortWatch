@@ -2,26 +2,21 @@
 :root {
   --accent-bg-color: #e66100;
   --accent-fg-color: #ffffff;
-  --accent-color: #c64600;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --accent-bg-color: #e66100;
-    --accent-fg-color: #ffffff;
-    --accent-color: #ffa348;
-  }
 }
 
 .port-number {
-  color: var(--accent-color);
   font-variant-numeric: tabular-nums;
+  font-weight: 700;
 }
 
 .filter-bar button:checked {
-  background-color: color-mix(in srgb, var(--accent-bg-color) 18%, transparent);
-  color: var(--accent-color);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-bg-color) 45%, transparent);
+  background-color: #e66100;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.filter-bar button:checked:hover {
+  background-color: #f5730c;
 }
 
 .scope-badge {
@@ -52,12 +47,12 @@ button.theme-card .theme-preview {
 }
 
 button.theme-card:hover .theme-preview {
-  border-color: color-mix(in srgb, var(--accent-bg-color) 55%, transparent);
+  border-color: color-mix(in srgb, #e66100 60%, transparent);
 }
 
 button.theme-card:checked .theme-preview {
-  border-color: var(--accent-bg-color);
-  box-shadow: 0 0 0 1px var(--accent-bg-color);
+  border-color: #e66100;
+  box-shadow: 0 0 0 1px #e66100;
 }
 
 .theme-preview-system {
@@ -73,8 +68,8 @@ button.theme-card:checked .theme-preview {
 }
 
 .theme-check {
-  background-color: var(--accent-bg-color);
-  color: var(--accent-fg-color);
+  background-color: #e66100;
+  color: #ffffff;
   border-radius: 9999px;
   min-width: 22px;
   min-height: 22px;
