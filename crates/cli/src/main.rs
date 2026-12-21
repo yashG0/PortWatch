@@ -1,6 +1,6 @@
 use portwatch_core::{
-    read_stat_fields, scan_listening_ports, terminate_and_confirm_exit, BindScope,
-    ExitConfirmation, Protocol, ScanSnapshot, TerminationSignal, VerifiedTarget,
+    parse_systemd_unit, read_stat_fields, scan_listening_ports, terminate_and_confirm_exit,
+    BindScope, ExitConfirmation, Protocol, ScanSnapshot, TerminationSignal, VerifiedTarget,
 };
 use std::env;
 use std::process;
@@ -401,11 +401,15 @@ fn resolve_target_by_pid(pid: u32) -> VerifiedTarget {
         })
         .unwrap_or(0);
 
+    let systemd_unit = std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+        .ok()
+        .and_then(|cg| parse_systemd_unit(&cg));
+
     VerifiedTarget {
         pid,
         start_time,
         inode,
-        systemd_unit: None,
+        systemd_unit,
     }
 }
 

@@ -348,14 +348,22 @@ pub fn process_holds_inode(pid: u32, inode: u64) -> bool {
 }
 
 pub fn check_target_guards(target: &VerifiedTarget) -> Result<(), &'static str> {
+    let cgroup_content = fs::read_to_string(format!("/proc/{}/cgroup", target.pid)).ok();
+    check_target_guards_with_cgroup(target, cgroup_content.as_deref())
+}
+
+fn check_target_guards_with_cgroup(
+    target: &VerifiedTarget,
+    cgroup_content: Option<&str>,
+) -> Result<(), &'static str> {
     if target.pid <= 1 {
         return Err("refusing to signal PID <= 1");
     }
     if target.pid == std::process::id() {
         return Err("refusing to signal PortWatch itself");
     }
-    if let Some(unit) = &target.systemd_unit {
-        if CRITICAL_UNITS.iter().any(|u| u.eq_ignore_ascii_case(unit)) {
+    if let Some(unit) = cgroup_content.and_then(parse_systemd_unit) {
+        if CRITICAL_UNITS.iter().any(|u| u.eq_ignore_ascii_case(&unit)) {
             return Err("refusing to signal protected system unit");
         }
     }
@@ -771,6 +779,45 @@ mod tests {
         assert_eq!(
             parse_systemd_unit(cgroup_v1),
             Some("worker.service".to_string())
+        );
+    }
+
+    #[test]
+    fn guard_derives_unit_from_cgroup_even_when_target_unit_is_none_or_spoofed() {
+        let base = VerifiedTarget {
+            pid: 999_999,
+            start_time: 123,
+            inode: 456,
+            systemd_unit: None,
+        };
+        let dbus_cg =
+            "0::/user.slice/user-1000.slice/user@1000.service/session.slice/dbus-broker.service\n";
+        assert_eq!(
+            check_target_guards_with_cgroup(&base, Some(dbus_cg)),
+            Err("refusing to signal protected system unit")
+        );
+
+        let spoofed = VerifiedTarget {
+            systemd_unit: Some("harmless.service".to_string()),
+            ..base.clone()
+        };
+        let logind_cg = "0::/system.slice/systemd-logind.service\n";
+        assert_eq!(
+            check_target_guards_with_cgroup(&spoofed, Some(logind_cg)),
+            Err("refusing to signal protected system unit")
+        );
+
+        let user_app_cg =
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/myapp.service\n";
+        assert_eq!(
+            check_target_guards_with_cgroup(&base, Some(user_app_cg)),
+            Ok(())
+        );
+
+        let user_manager_only = "0::/user.slice/user-1000.slice/user@1000.service\n";
+        assert_eq!(
+            check_target_guards_with_cgroup(&base, Some(user_manager_only)),
+            Ok(())
         );
     }
 }
