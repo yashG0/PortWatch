@@ -36,6 +36,11 @@
   </branding>
 
   <releases>
+    <release version="1.3.0" date="2026-12-21">
+      <description translate="no">
+        <p>Redesigned inspector hero header with always-visible actions, collapsed command details, visual theme cards, native accent color support, and reliable CLI rebuilds in Meson.</p>
+      </description>
+    </release>
     <release version="1.2.0" date="2026-12-21">
       <description translate="no">
         <p
