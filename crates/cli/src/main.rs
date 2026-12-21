@@ -81,12 +81,20 @@ fn list_ports(filter_port: Option<u16>, json: bool) {
             BindScope::SpecificInterface => "LAN",
         };
 
-        match &entry.process {
-            Some(p) => {
-                let detail = p
-                    .systemd_unit
-                    .as_deref()
-                    .unwrap_or(p.cmdline.as_str());
+        if entry.processes.is_empty() {
+            println!(
+                "{:<6} {:<7} {:<24} {:<10} {:<8} {:<18} (uid {})",
+                proto,
+                entry.socket.port,
+                entry.socket.local_addr,
+                scope,
+                "-",
+                "<restricted>",
+                entry.socket.uid
+            );
+        } else {
+            for p in &entry.processes {
+                let detail = p.systemd_unit.as_deref().unwrap_or(p.cmdline.as_str());
                 println!(
                     "{:<6} {:<7} {:<24} {:<10} {:<8} {:<18} {}",
                     proto,
@@ -96,18 +104,6 @@ fn list_ports(filter_port: Option<u16>, json: bool) {
                     p.pid,
                     p.comm,
                     truncate(detail, 42)
-                );
-            }
-            None => {
-                println!(
-                    "{:<6} {:<7} {:<24} {:<10} {:<8} {:<18} (uid {})",
-                    proto,
-                    entry.socket.port,
-                    entry.socket.local_addr,
-                    scope,
-                    "-",
-                    "<restricted>",
-                    entry.socket.uid
                 );
             }
         }
@@ -319,13 +315,14 @@ fn resolve_port_from_snapshot(snapshot: &ScanSnapshot, port: u16) -> Result<Veri
     let mut unowned_inodes: Vec<u64> = Vec::new();
 
     for entry in matching {
-        match &entry.process {
-            Some(proc_info) => {
+        if entry.processes.is_empty() {
+            unowned_inodes.push(entry.socket.inode);
+        } else {
+            for proc_info in &entry.processes {
                 if !owned_by_pid.iter().any(|(_, p)| p.pid == proc_info.pid) {
                     owned_by_pid.push((&entry.socket, proc_info));
                 }
             }
-            None => unowned_inodes.push(entry.socket.inode),
         }
     }
 
@@ -396,7 +393,7 @@ fn resolve_target_by_pid(pid: u32) -> VerifiedTarget {
         .and_then(|snap| {
             snap.entries
                 .into_iter()
-                .find(|e| e.process.as_ref().map(|p| p.pid) == Some(pid))
+                .find(|e| e.processes.iter().any(|p| p.pid == pid))
                 .map(|e| e.socket.inode)
         })
         .unwrap_or(0);
@@ -471,11 +468,11 @@ mod tests {
             entries: vec![
                 PortEntry {
                     socket: fake_socket(Protocol::Tcp4, 8080, 1001),
-                    process: Some(fake_proc(2222, "worker-b", Some(200))),
+                    processes: vec![fake_proc(2222, "worker-b", Some(200))],
                 },
                 PortEntry {
                     socket: fake_socket(Protocol::Tcp6, 8080, 1002),
-                    process: Some(fake_proc(1111, "worker-a", Some(100))),
+                    processes: vec![fake_proc(1111, "worker-a", Some(100))],
                 },
             ],
             has_unowned_sockets: false,
@@ -496,11 +493,11 @@ mod tests {
             entries: vec![
                 PortEntry {
                     socket: fake_socket(Protocol::Tcp4, 3000, 5001),
-                    process: Some(fake_proc(4242, "devsrv", Some(999))),
+                    processes: vec![fake_proc(4242, "devsrv", Some(999))],
                 },
                 PortEntry {
                     socket: fake_socket(Protocol::Tcp6, 3000, 5002),
-                    process: Some(fake_proc(4242, "devsrv", Some(999))),
+                    processes: vec![fake_proc(4242, "devsrv", Some(999))],
                 },
             ],
             has_unowned_sockets: false,
@@ -525,13 +522,32 @@ mod tests {
         let unowned = ScanSnapshot {
             entries: vec![PortEntry {
                 socket: fake_socket(Protocol::Tcp4, 9000, 7777),
-                process: None,
+                processes: vec![],
             }],
             has_unowned_sockets: true,
         };
         assert!(resolve_port_from_snapshot(&unowned, 9000)
             .unwrap_err()
             .contains("7777"));
+    }
+
+    #[test]
+    fn resolve_port_refuses_single_inode_shared_by_multiple_pids() {
+        let shared = ScanSnapshot {
+            entries: vec![PortEntry {
+                socket: fake_socket(Protocol::Tcp4, 8081, 4444),
+                processes: vec![
+                    fake_proc(3001, "parent", Some(10)),
+                    fake_proc(3002, "child", Some(11)),
+                ],
+            }],
+            has_unowned_sockets: false,
+        };
+        let err = resolve_port_from_snapshot(&shared, 8081)
+            .expect_err("shared socket inode must refuse ambiguous kill --port");
+        assert!(err.contains("2 distinct PIDs"), "got: {err}");
+        assert!(err.contains("PID 3001"), "got: {err}");
+        assert!(err.contains("PID 3002"), "got: {err}");
     }
 
     #[test]

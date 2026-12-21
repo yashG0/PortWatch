@@ -25,7 +25,7 @@ fn cli_verifies_pid_start_time_and_inode_against_child_process() {
         for _ in 0..40 {
             if let Ok(snap) = scan_listening_ports() {
                 if let Some(e) = snap.entries.into_iter().find(|e| {
-                    e.socket.port == port && e.process.as_ref().map(|p| p.pid) == Some(child_pid)
+                    e.socket.port == port && e.processes.iter().any(|p| p.pid == child_pid)
                 }) {
                     found = Some(e);
                     break;
@@ -34,7 +34,13 @@ fn cli_verifies_pid_start_time_and_inode_against_child_process() {
             std::thread::sleep(Duration::from_millis(50));
         }
         let entry = found.expect("child socket visible");
-        let real_start = entry.process.unwrap().start_time.expect("start_time");
+        let real_start = entry
+            .processes
+            .into_iter()
+            .find(|p| p.pid == child_pid)
+            .expect("child process present")
+            .start_time
+            .expect("start_time");
         let real_inode = entry.socket.inode;
         let bin = env!("CARGO_BIN_EXE_portwatch-cli");
 

@@ -38,7 +38,7 @@ use portwatch_core::{
 
 const EXIT_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 
-type SocketKey = (u8, IpAddr, u16, u64, Option<u32>);
+type SocketKey = (u8, IpAddr, u16, u64, Vec<u32>);
 
 fn protocol_tag(protocol: Protocol) -> u8 {
     match protocol {
@@ -56,7 +56,7 @@ fn snapshot_keys(entries: &[PortEntry]) -> HashSet<SocketKey> {
                 e.socket.local_addr,
                 e.socket.port,
                 e.socket.inode,
-                e.process.as_ref().map(|p| p.pid),
+                e.processes.iter().map(|p| p.pid).collect(),
             )
         })
         .collect()
@@ -424,7 +424,7 @@ impl PortwatchWindow {
         {
             return true;
         }
-        if let Some(proc) = &entry.process {
+        for proc in &entry.processes {
             if proc.comm.to_lowercase().contains(query)
                 || proc.cmdline.to_lowercase().contains(query)
                 || proc.pid.to_string().contains(query)
@@ -446,16 +446,33 @@ impl PortwatchWindow {
             Protocol::Tcp6 => "TCP6",
         };
 
-        let title = match &entry.process {
-            Some(p) => format!(":{} — {} (PID {})", entry.socket.port, p.comm, p.pid),
-            None => format!(
+        let title = match entry.processes.as_slice() {
+            [] => format!(
                 ":{} — System / Other User (UID {})",
                 entry.socket.port, entry.socket.uid
             ),
+            [p] => format!(":{} — {} (PID {})", entry.socket.port, p.comm, p.pid),
+            many => {
+                let pid_list = many
+                    .iter()
+                    .map(|p| p.pid.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    ":{} — {} processes (PID {})",
+                    entry.socket.port,
+                    many.len(),
+                    pid_list
+                )
+            }
         };
 
-        let subtitle = match &entry.process {
-            Some(p) => {
+        let subtitle = match entry.processes.as_slice() {
+            [] => format!(
+                "{} ({}) • Click 'Relaunch as Root' above to inspect",
+                entry.socket.local_addr, proto
+            ),
+            [p] => {
                 let unit_tag = p
                     .systemd_unit
                     .as_deref()
@@ -466,10 +483,17 @@ impl PortwatchWindow {
                     entry.socket.local_addr, proto, unit_tag, p.cmdline
                 )
             }
-            None => format!(
-                "{} ({}) • Click 'Relaunch as Root' above to inspect",
-                entry.socket.local_addr, proto
-            ),
+            many => {
+                let summary = many
+                    .iter()
+                    .map(|p| format!("{} ({})", p.comm, p.pid))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "{} ({}) • shared socket\n{}",
+                    entry.socket.local_addr, proto, summary
+                )
+            }
         };
 
         let row = adw::ActionRow::builder()
@@ -492,7 +516,8 @@ impl PortwatchWindow {
         badge.set_margin_end(6);
         row.add_suffix(&badge);
 
-        if let Some(proc_info) = entry.process.clone() {
+        if entry.processes.len() == 1 {
+            let proc_info = entry.processes[0].clone();
             let kill_btn = gtk::Button::builder()
                 .icon_name("process-stop-symbolic")
                 .tooltip_text("Terminate Process (SIGTERM via pidfd)")
@@ -568,91 +593,99 @@ impl PortwatchWindow {
         ));
         page.add(&sock_group);
 
+        let group_title = if entry.processes.len() > 1 {
+            format!("Owning Processes ({})", entry.processes.len())
+        } else {
+            "Owning Process".to_string()
+        };
         let proc_group = adw::PreferencesGroup::builder()
-            .title("Owning Process")
+            .title(group_title)
             .build();
 
-        if let Some(proc) = &entry.process {
-            proc_group.add(&Self::detail_row(
-                "Process / PID",
-                &format!("{} (PID {})", proc.comm, proc.pid),
-            ));
-            proc_group.add(&Self::detail_row("Command Line", &proc.cmdline));
-            if !proc.parent_chain.is_empty() {
-                proc_group.add(&Self::detail_row(
-                    "Parent Process Tree",
-                    &proc.parent_chain.join(" → "),
-                ));
-            }
-            if let Some(cwd) = &proc.cwd {
-                proc_group.add(&Self::detail_row(
-                    "Working Directory",
-                    &cwd.display().to_string(),
-                ));
-            }
-            if let Some(exe) = &proc.exe {
-                proc_group.add(&Self::detail_row("Executable", &exe.display().to_string()));
-            }
-            if let Some(unit) = &proc.systemd_unit {
-                proc_group.add(&Self::detail_row("Systemd Unit", unit));
-            }
-
-            let btn_box = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(12)
-                .halign(gtk::Align::End)
-                .margin_top(12)
-                .build();
-
-            let term_btn = gtk::Button::builder()
-                .label("Terminate (SIGTERM)")
-                .build();
-            term_btn.add_css_class("suggested-action");
-
-            let kill_btn = gtk::Button::builder()
-                .label("Force Kill (SIGKILL)")
-                .build();
-            kill_btn.add_css_class("destructive-action");
-
-            let port = entry.socket.port;
-            let inode = entry.socket.inode;
-            let socket_uid = entry.socket.uid;
-            let proc_term = proc.clone();
-            let win_term = self.clone();
-            let dlg_term = dialog.clone();
-            term_btn.connect_clicked(move |_| {
-                dlg_term.close();
-                win_term.confirm_and_terminate(
-                    port,
-                    inode,
-                    socket_uid,
-                    &proc_term,
-                    TerminationSignal::Term,
-                );
-            });
-
-            let proc_kill = proc.clone();
-            let win_kill = self.clone();
-            let dlg_kill = dialog.clone();
-            kill_btn.connect_clicked(move |_| {
-                dlg_kill.close();
-                win_kill.confirm_and_terminate(
-                    port,
-                    inode,
-                    socket_uid,
-                    &proc_kill,
-                    TerminationSignal::Kill,
-                );
-            });
-
-            btn_box.append(&term_btn);
-            btn_box.append(&kill_btn);
-            proc_group.add(&btn_box);
-        } else {
+        if entry.processes.is_empty() {
             proc_group.add(&Self::detail_row(
                 "Restricted Process",
                 "Owned by another user. Click 'Relaunch as Root' on the main banner to inspect via PolicyKit.",
             ));
+        } else {
+            for proc in &entry.processes {
+                proc_group.add(&Self::detail_row(
+                    "Process / PID",
+                    &format!("{} (PID {})", proc.comm, proc.pid),
+                ));
+                proc_group.add(&Self::detail_row("Command Line", &proc.cmdline));
+                if !proc.parent_chain.is_empty() {
+                    proc_group.add(&Self::detail_row(
+                        "Parent Process Tree",
+                        &proc.parent_chain.join(" → "),
+                    ));
+                }
+                if let Some(cwd) = &proc.cwd {
+                    proc_group.add(&Self::detail_row(
+                        "Working Directory",
+                        &cwd.display().to_string(),
+                    ));
+                }
+                if let Some(exe) = &proc.exe {
+                    proc_group.add(&Self::detail_row("Executable", &exe.display().to_string()));
+                }
+                if let Some(unit) = &proc.systemd_unit {
+                    proc_group.add(&Self::detail_row("Systemd Unit", unit));
+                }
+
+                let btn_box = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(12)
+                    .halign(gtk::Align::End)
+                    .margin_top(8)
+                    .margin_bottom(12)
+                    .build();
+
+                let term_btn = gtk::Button::builder()
+                    .label(&format!("Terminate PID {} (SIGTERM)", proc.pid))
+                    .build();
+                term_btn.add_css_class("suggested-action");
+
+                let kill_btn = gtk::Button::builder()
+                    .label(&format!("Force Kill PID {} (SIGKILL)", proc.pid))
+                    .build();
+                kill_btn.add_css_class("destructive-action");
+
+                let port = entry.socket.port;
+                let inode = entry.socket.inode;
+                let socket_uid = entry.socket.uid;
+                let proc_term = proc.clone();
+                let win_term = self.clone();
+                let dlg_term = dialog.clone();
+                term_btn.connect_clicked(move |_| {
+                    dlg_term.close();
+                    win_term.confirm_and_terminate(
+                        port,
+                        inode,
+                        socket_uid,
+                        &proc_term,
+                        TerminationSignal::Term,
+                    );
+                });
+
+                let proc_kill = proc.clone();
+                let win_kill = self.clone();
+                let dlg_kill = dialog.clone();
+                kill_btn.connect_clicked(move |_| {
+                    dlg_kill.close();
+                    win_kill.confirm_and_terminate(
+                        port,
+                        inode,
+                        socket_uid,
+                        &proc_kill,
+                        TerminationSignal::Kill,
+                    );
+                });
+
+                btn_box.append(&term_btn);
+                btn_box.append(&kill_btn);
+                proc_group.add(&btn_box);
+            }
         }
 
         page.add(&proc_group);

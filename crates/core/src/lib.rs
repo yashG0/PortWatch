@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
@@ -54,7 +54,7 @@ pub struct ProcessInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PortEntry {
     pub socket: ListenerSocket,
-    pub process: Option<ProcessInfo>,
+    pub processes: Vec<ProcessInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,27 +121,29 @@ pub fn scan_listening_ports() -> std::io::Result<ScanSnapshot> {
         sockets.extend(parse_proc_net_tcp(&tcp6, Protocol::Tcp6));
     }
 
-    let inode_to_pid = map_socket_inodes_to_pids();
+    let inode_to_pids = map_socket_inodes_to_pids();
     let mut process_cache: HashMap<u32, ProcessInfo> = HashMap::new();
     let mut has_unowned_sockets = false;
     let mut entries = Vec::with_capacity(sockets.len());
 
     for socket in sockets {
-        let process = match inode_to_pid.get(&socket.inode).copied() {
-            Some(pid) => {
-                let info = process_cache
-                    .entry(pid)
-                    .or_insert_with(|| inspect_process(pid))
-                    .clone();
-                Some(info)
-            }
-            None => {
+        let processes = match inode_to_pids.get(&socket.inode) {
+            Some(pids) if !pids.is_empty() => pids
+                .iter()
+                .map(|&pid| {
+                    process_cache
+                        .entry(pid)
+                        .or_insert_with(|| inspect_process(pid))
+                        .clone()
+                })
+                .collect(),
+            _ => {
                 has_unowned_sockets = true;
-                None
+                Vec::new()
             }
         };
 
-        entries.push(PortEntry { socket, process });
+        entries.push(PortEntry { socket, processes });
     }
 
     entries.sort_by_key(|e| e.socket.port);
@@ -214,9 +216,13 @@ fn parse_hex_endpoint(endpoint: &str, protocol: Protocol) -> Option<(IpAddr, u16
     Some((ip, port))
 }
 
-fn map_socket_inodes_to_pids() -> HashMap<u64, u32> {
-    let mut map = HashMap::new();
-    let Ok(proc_entries) = fs::read_dir("/proc") else {
+fn map_socket_inodes_to_pids() -> HashMap<u64, Vec<u32>> {
+    map_socket_inodes_to_pids_in(Path::new("/proc"))
+}
+
+fn map_socket_inodes_to_pids_in(proc_root: &Path) -> HashMap<u64, Vec<u32>> {
+    let mut map: HashMap<u64, Vec<u32>> = HashMap::new();
+    let Ok(proc_entries) = fs::read_dir(proc_root) else {
         return map;
     };
 
@@ -242,12 +248,19 @@ fn map_socket_inodes_to_pids() -> HashMap<u64, u32> {
                         .and_then(|s| s.strip_suffix(']'))
                     {
                         if let Ok(inode) = inode_str.parse::<u64>() {
-                            map.insert(inode, pid);
+                            let pids = map.entry(inode).or_default();
+                            if !pids.contains(&pid) {
+                                pids.push(pid);
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    for pids in map.values_mut() {
+        pids.sort_unstable();
     }
 
     map
@@ -656,8 +669,9 @@ mod tests {
 
         assert_eq!(found.socket.bind_scope, BindScope::Loopback);
         let proc = found
-            .process
-            .as_ref()
+            .processes
+            .iter()
+            .find(|p| p.pid == my_pid)
             .expect("current process must be readable");
         assert_eq!(proc.pid, my_pid);
         assert!(proc.cwd.is_some());
@@ -686,8 +700,7 @@ mod tests {
             for _ in 0..40 {
                 if let Ok(snap) = scan_listening_ports() {
                     if let Some(e) = snap.entries.into_iter().find(|e| {
-                        e.socket.port == port
-                            && e.process.as_ref().map(|p| p.pid) == Some(child_pid)
+                        e.socket.port == port && e.processes.iter().any(|p| p.pid == child_pid)
                     }) {
                         found_entry = Some(e);
                         break;
@@ -698,7 +711,9 @@ mod tests {
 
             let entry = found_entry.expect("child socket should be visible in scan");
             let proc = entry
-                .process
+                .processes
+                .into_iter()
+                .find(|p| p.pid == child_pid)
                 .expect("child process should be owned by current user");
             assert_eq!(proc.pid, child_pid);
             let real_start = proc.start_time.expect("child start_time present");
@@ -819,5 +834,104 @@ mod tests {
             check_target_guards_with_cgroup(&base, Some(user_manager_only)),
             Ok(())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn maps_every_pid_holding_same_socket_inode_in_fake_proc() {
+        use std::os::unix::fs::symlink;
+
+        let temp = std::env::temp_dir().join(format!(
+            "portwatch-inode-test-{}-{}",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&temp);
+        let fd_a = temp.join("200").join("fd");
+        let fd_b = temp.join("100").join("fd");
+        fs::create_dir_all(&fd_a).unwrap();
+        fs::create_dir_all(&fd_b).unwrap();
+
+        symlink("socket:[98765]", fd_a.join("3")).unwrap();
+        symlink("socket:[98765]", fd_a.join("4")).unwrap();
+        symlink("socket:[98765]", fd_b.join("5")).unwrap();
+        symlink("socket:[11111]", fd_b.join("6")).unwrap();
+
+        let map = map_socket_inodes_to_pids_in(&temp);
+        let _ = fs::remove_dir_all(&temp);
+
+        assert_eq!(map.get(&98765), Some(&vec![100, 200]));
+        assert_eq!(map.get(&11111), Some(&vec![100]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scans_shared_socket_inode_held_by_parent_and_forked_child() {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let script = r#"
+import os, signal, socket, time
+s = socket.socket()
+s.bind(('127.0.0.1', PORT))
+s.listen(1)
+child = os.fork()
+if child == 0:
+    time.sleep(30)
+else:
+    print(child, flush=True)
+    try:
+        time.sleep(30)
+    finally:
+        try:
+            os.kill(child, signal.SIGKILL)
+        except OSError:
+            pass
+"#
+        .replace("PORT", &port.to_string());
+
+        let mut parent = Command::new("python3")
+            .args(["-u", "-c", &script])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn python parent");
+        let parent_pid = parent.id();
+        let stdout = parent.stdout.take().expect("piped stdout");
+        let mut line = String::new();
+        BufReader::new(stdout)
+            .read_line(&mut line)
+            .expect("read child pid");
+        let child_pid: u32 = line.trim().parse().expect("valid child pid");
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut found = None;
+            for _ in 0..40 {
+                if let Ok(snap) = scan_listening_ports() {
+                    if let Some(e) = snap.entries.into_iter().find(|e| e.socket.port == port) {
+                        let pids: Vec<u32> = e.processes.iter().map(|p| p.pid).collect();
+                        if pids.contains(&parent_pid) && pids.contains(&child_pid) {
+                            found = Some(pids);
+                            break;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let pids = found.expect("both parent and forked child PIDs must be reported");
+            assert!(pids.contains(&parent_pid));
+            assert!(pids.contains(&child_pid));
+        }));
+
+        let _ = parent.kill();
+        let _ = parent.wait();
+        let _ = terminate_process_safely(child_pid, TerminationSignal::Kill);
+
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
     }
 }
