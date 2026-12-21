@@ -98,6 +98,16 @@
                     <property name="title" translatable="yes">System</property>
                   </object>
                 </child>
+                <child>
+                  <object class="AdwPreferencesGroup" id="status_group">
+                    <property name="visible">False</property>
+                    <child>
+                      <object class="AdwStatusPage" id="status_page">
+                        <property name="vexpand">True</property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
               </object>
             </property>
           </object>

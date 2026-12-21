@@ -258,10 +258,15 @@ mod imp {
         pub user_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
         pub system_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub status_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub status_page: TemplateChild<adw::StatusPage>,
 
         pub user_rows: RefCell<Vec<adw::ActionRow>>,
         pub system_rows: RefCell<Vec<adw::ActionRow>>,
         pub entries: RefCell<Vec<PortEntry>>,
+        pub scan_error: RefCell<Option<String>>,
         pub timer_source: RefCell<Option<glib::SourceId>>,
         pub scan_in_flight: Arc<AtomicBool>,
         pub elevated_helper: Cell<bool>,
@@ -280,9 +285,12 @@ mod imp {
                 toast_overlay: TemplateChild::default(),
                 user_group: TemplateChild::default(),
                 system_group: TemplateChild::default(),
+                status_group: TemplateChild::default(),
+                status_page: TemplateChild::default(),
                 user_rows: RefCell::new(Vec::new()),
                 system_rows: RefCell::new(Vec::new()),
                 entries: RefCell::new(Vec::new()),
+                scan_error: RefCell::new(None),
                 timer_source: RefCell::new(None),
                 scan_in_flight: Arc::new(AtomicBool::new(false)),
                 elevated_helper: Cell::new(false),
@@ -452,6 +460,7 @@ impl PortwatchWindow {
             let imp = window.imp();
             match result {
                 Ok(snapshot) => {
+                    *imp.scan_error.borrow_mut() = None;
                     imp.privilege_banner
                         .set_revealed(snapshot.has_unowned_sockets && !use_privileged);
 
@@ -472,6 +481,8 @@ impl PortwatchWindow {
                     if use_privileged {
                         imp.elevated_helper.set(false);
                     }
+                    *imp.scan_error.borrow_mut() = Some(err.to_string());
+                    window.render_filtered_rows();
                     imp.toast_overlay
                         .add_toast(adw::Toast::new(&format!("Scan failed: {err}")));
                 }
@@ -495,6 +506,27 @@ impl PortwatchWindow {
         }
         for row in imp.system_rows.borrow_mut().drain(..) {
             imp.system_group.remove(&row);
+        }
+
+        if let Some(err_msg) = imp.scan_error.borrow().as_ref() {
+            imp.user_group.set_visible(false);
+            imp.system_group.set_visible(false);
+            imp.status_page.set_icon_name(Some("dialog-error-symbolic"));
+            imp.status_page.set_title("Scan Failed");
+            imp.status_page.set_description(Some(err_msg));
+            let retry_btn = gtk::Button::builder()
+                .label("Retry")
+                .halign(gtk::Align::Center)
+                .build();
+            retry_btn.add_css_class("suggested-action");
+            retry_btn.add_css_class("pill");
+            let window = self.clone();
+            retry_btn.connect_clicked(move |_| {
+                window.reload_ports_with_options(true);
+            });
+            imp.status_page.set_child(Some(&retry_btn));
+            imp.status_group.set_visible(true);
+            return;
         }
 
         let my_uid = current_uid();
@@ -521,6 +553,17 @@ impl PortwatchWindow {
 
         imp.user_group.set_visible(user_count > 0);
         imp.system_group.set_visible(system_count > 0);
+
+        if user_count == 0 && system_count == 0 {
+            imp.status_page.set_icon_name(Some("edit-find-symbolic"));
+            imp.status_page.set_title("No Matching Sockets");
+            imp.status_page
+                .set_description(Some("Try adjusting your search or scope filter."));
+            imp.status_page.set_child(gtk::Widget::NONE);
+            imp.status_group.set_visible(true);
+        } else {
+            imp.status_group.set_visible(false);
+        }
     }
 
     fn matches_scope(entry: &DisplayEntry, scope_mode: &str) -> bool {
