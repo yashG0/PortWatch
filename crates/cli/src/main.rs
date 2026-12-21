@@ -1,6 +1,6 @@
 use portwatch_core::{
     read_stat_fields, scan_listening_ports, terminate_and_confirm_exit, BindScope,
-    ExitConfirmation, Protocol, TerminationSignal, VerifiedTarget,
+    ExitConfirmation, Protocol, ScanSnapshot, TerminationSignal, VerifiedTarget,
 };
 use std::env;
 use std::process;
@@ -221,37 +221,92 @@ fn resolve_target_by_port(port: u16) -> VerifiedTarget {
         }
     };
 
-    let entry = snapshot
-        .entries
-        .into_iter()
-        .find(|e| e.socket.port == port)
-        .unwrap_or_else(|| {
-            eprintln!("No listening socket found on port :{port}.");
-            process::exit(1);
-        });
-
-    let proc_info = entry.process.unwrap_or_else(|| {
-        eprintln!(
-            "Listener on port :{port} (inode {}) is not owned/readable by current user.",
-            entry.socket.inode
-        );
+    resolve_port_from_snapshot(&snapshot, port).unwrap_or_else(|msg| {
+        eprintln!("{msg}");
         process::exit(1);
-    });
+    })
+}
 
-    let start_time = proc_info.start_time.unwrap_or_else(|| {
-        eprintln!(
+fn resolve_port_from_snapshot(snapshot: &ScanSnapshot, port: u16) -> Result<VerifiedTarget, String> {
+    let matching: Vec<_> = snapshot
+        .entries
+        .iter()
+        .filter(|e| e.socket.port == port)
+        .collect();
+
+    if matching.is_empty() {
+        return Err(format!("No listening socket found on port :{port}."));
+    }
+
+    let mut owned_by_pid: Vec<(&portwatch_core::ListenerSocket, &portwatch_core::ProcessInfo)> =
+        Vec::new();
+    let mut unowned_inodes: Vec<u64> = Vec::new();
+
+    for entry in matching {
+        match &entry.process {
+            Some(proc_info) => {
+                if !owned_by_pid.iter().any(|(_, p)| p.pid == proc_info.pid) {
+                    owned_by_pid.push((&entry.socket, proc_info));
+                }
+            }
+            None => unowned_inodes.push(entry.socket.inode),
+        }
+    }
+
+    if owned_by_pid.len() > 1 {
+        owned_by_pid.sort_by_key(|(_, p)| p.pid);
+        let mut msg = format!(
+            "Refusing to kill by port :{port}: {} distinct PIDs match:",
+            owned_by_pid.len()
+        );
+        for (sock, proc_info) in &owned_by_pid {
+            let proto = match sock.protocol {
+                Protocol::Tcp4 => "TCP4",
+                Protocol::Tcp6 => "TCP6",
+            };
+            let detail = proc_info
+                .systemd_unit
+                .as_deref()
+                .unwrap_or(proc_info.cmdline.as_str());
+            msg.push_str(&format!(
+                "\n  PID {} ({}) — {} {}:{} inode {} — {}",
+                proc_info.pid,
+                proc_info.comm,
+                proto,
+                sock.local_addr,
+                sock.port,
+                sock.inode,
+                truncate(detail, 42)
+            ));
+        }
+        msg.push_str("\nSpecify a target PID with: portwatch-cli kill <PID>");
+        return Err(msg);
+    }
+
+    let Some((socket, proc_info)) = owned_by_pid.into_iter().next() else {
+        let inode_list = unowned_inodes
+            .iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "Listener on port :{port} (inode {inode_list}) is not owned/readable by current user."
+        ));
+    };
+
+    let Some(start_time) = proc_info.start_time else {
+        return Err(format!(
             "Could not read start_time from /proc/{}/stat for port :{port}.",
             proc_info.pid
-        );
-        process::exit(1);
-    });
+        ));
+    };
 
-    VerifiedTarget {
+    Ok(VerifiedTarget {
         pid: proc_info.pid,
         start_time,
-        inode: entry.socket.inode,
-        systemd_unit: proc_info.systemd_unit,
-    }
+        inode: socket.inode,
+        systemd_unit: proc_info.systemd_unit.clone(),
+    })
 }
 
 fn resolve_target_by_pid(pid: u32) -> VerifiedTarget {
@@ -294,4 +349,108 @@ fn print_help() {
     println!("  portwatch-cli --port <PORT> [--json]        Filter listeners by port number");
     println!("  portwatch-cli kill --port <PORT> [--force]  Terminate listener on <PORT> with verified identity");
     println!("  portwatch-cli kill <PID> [--force]          Terminate <PID> using pidfd + start_time guards");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use portwatch_core::{ListenerSocket, PortEntry, ProcessInfo};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    fn fake_socket(protocol: Protocol, port: u16, inode: u64) -> ListenerSocket {
+        let local_addr = match protocol {
+            Protocol::Tcp4 => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            Protocol::Tcp6 => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        };
+        ListenerSocket {
+            protocol,
+            local_addr,
+            port,
+            uid: 1000,
+            inode,
+            bind_scope: BindScope::Loopback,
+        }
+    }
+
+    fn fake_proc(pid: u32, comm: &str, start_time: Option<u64>) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            comm: comm.to_string(),
+            cmdline: format!("{comm} --serve"),
+            exe: None,
+            cwd: None,
+            parent_chain: vec![],
+            systemd_unit: None,
+            start_time,
+        }
+    }
+
+    #[test]
+    fn resolve_port_refuses_multiple_distinct_pids_and_lists_them() {
+        let snap = ScanSnapshot {
+            entries: vec![
+                PortEntry {
+                    socket: fake_socket(Protocol::Tcp4, 8080, 1001),
+                    process: Some(fake_proc(2222, "worker-b", Some(200))),
+                },
+                PortEntry {
+                    socket: fake_socket(Protocol::Tcp6, 8080, 1002),
+                    process: Some(fake_proc(1111, "worker-a", Some(100))),
+                },
+            ],
+            has_unowned_sockets: false,
+        };
+
+        let err = resolve_port_from_snapshot(&snap, 8080)
+            .expect_err("must refuse when more than one PID matches");
+        assert!(err.contains("2 distinct PIDs"), "got: {err}");
+        assert!(err.contains("PID 1111"), "got: {err}");
+        assert!(err.contains("worker-a"), "got: {err}");
+        assert!(err.contains("PID 2222"), "got: {err}");
+        assert!(err.contains("worker-b"), "got: {err}");
+    }
+
+    #[test]
+    fn resolve_port_allows_single_pid_across_tcp4_and_tcp6() {
+        let snap = ScanSnapshot {
+            entries: vec![
+                PortEntry {
+                    socket: fake_socket(Protocol::Tcp4, 3000, 5001),
+                    process: Some(fake_proc(4242, "devsrv", Some(999))),
+                },
+                PortEntry {
+                    socket: fake_socket(Protocol::Tcp6, 3000, 5002),
+                    process: Some(fake_proc(4242, "devsrv", Some(999))),
+                },
+            ],
+            has_unowned_sockets: false,
+        };
+
+        let target = resolve_port_from_snapshot(&snap, 3000).expect("single PID must succeed");
+        assert_eq!(target.pid, 4242);
+        assert_eq!(target.start_time, 999);
+        assert_eq!(target.inode, 5001);
+    }
+
+    #[test]
+    fn resolve_port_errors_on_missing_or_unowned_listener() {
+        let empty = ScanSnapshot {
+            entries: vec![],
+            has_unowned_sockets: false,
+        };
+        assert!(resolve_port_from_snapshot(&empty, 9000)
+            .unwrap_err()
+            .contains("No listening socket"));
+
+        let unowned = ScanSnapshot {
+            entries: vec![PortEntry {
+                socket: fake_socket(Protocol::Tcp4, 9000, 7777),
+                process: None,
+            }],
+            has_unowned_sockets: true,
+        };
+        assert!(resolve_port_from_snapshot(&unowned, 9000)
+            .unwrap_err()
+            .contains("7777"));
+    }
 }
