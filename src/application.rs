@@ -45,6 +45,7 @@ mod imp {
             let obj = self.obj();
             obj.setup_gactions();
             obj.set_accels_for_action("app.quit", &["<control>q"]);
+            obj.set_accels_for_action("app.preferences", &["<control>comma"]);
         }
     }
 
@@ -96,31 +97,13 @@ impl PortwatchApplication {
         let quit_action = gio::ActionEntry::builder("quit")
             .activate(move |app: &Self, _, _| app.quit())
             .build();
+        let preferences_action = gio::ActionEntry::builder("preferences")
+            .activate(move |app: &Self, _, _| app.show_preferences())
+            .build();
         let about_action = gio::ActionEntry::builder("about")
             .activate(move |app: &Self, _, _| app.show_about())
             .build();
-        self.add_action_entries([quit_action, about_action]);
-
-        let initial_theme = self.read_saved_theme();
-        let theme_action = gio::SimpleAction::new_stateful(
-            "theme",
-            Some(glib::VariantTy::STRING),
-            &initial_theme.to_variant(),
-        );
-        theme_action.connect_change_state(glib::clone!(
-            #[weak(rename_to = app)]
-            self,
-            move |action, state| {
-                let value = state
-                    .and_then(|s| s.str())
-                    .map(normalize_theme_key)
-                    .unwrap_or("system");
-                action.set_state(&value.to_variant());
-                app.apply_theme(value);
-                app.save_theme(value);
-            }
-        ));
-        self.add_action(&theme_action);
+        self.add_action_entries([quit_action, preferences_action, about_action]);
     }
 
     fn load_css(&self) {
@@ -163,6 +146,44 @@ impl PortwatchApplication {
         adw::StyleManager::default().set_color_scheme(parse_color_scheme(value));
     }
 
+    fn show_preferences(&self) {
+        let Some(window) = self.active_window() else {
+            return;
+        };
+
+        let dialog = adw::PreferencesDialog::builder()
+            .title("Preferences")
+            .build();
+
+        let page = adw::PreferencesPage::new();
+        let group = adw::PreferencesGroup::builder()
+            .title("Appearance")
+            .build();
+
+        let model = gtk::StringList::new(&["Follow System", "Light", "Dark"]);
+        let theme_row = adw::ComboRow::builder()
+            .title("Theme")
+            .subtitle("Choose light, dark, or follow your system style")
+            .model(&model)
+            .selected(theme_key_to_index(&self.read_saved_theme()))
+            .build();
+
+        theme_row.connect_selected_notify(glib::clone!(
+            #[weak(rename_to = app)]
+            self,
+            move |row| {
+                let key = index_to_theme_key(row.selected());
+                app.apply_theme(key);
+                app.save_theme(key);
+            }
+        ));
+
+        group.add(&theme_row);
+        page.add(&group);
+        dialog.add(&page);
+        dialog.present(Some(&window));
+    }
+
     fn show_about(&self) {
         let window = self.active_window().unwrap();
         let about = adw::AboutDialog::builder()
@@ -196,6 +217,22 @@ fn parse_color_scheme(value: &str) -> adw::ColorScheme {
     }
 }
 
+fn theme_key_to_index(value: &str) -> u32 {
+    match normalize_theme_key(value) {
+        "light" => 1,
+        "dark" => 2,
+        _ => 0,
+    }
+}
+
+fn index_to_theme_key(index: u32) -> &'static str {
+    match index {
+        1 => "light",
+        2 => "dark",
+        _ => "system",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +243,13 @@ mod tests {
         assert_eq!(parse_color_scheme("dark"), adw::ColorScheme::ForceDark);
         assert_eq!(parse_color_scheme("system"), adw::ColorScheme::Default);
         assert_eq!(parse_color_scheme("unknown"), adw::ColorScheme::Default);
+    }
+
+    #[test]
+    fn round_trips_theme_combo_indices() {
+        for key in ["system", "light", "dark"] {
+            assert_eq!(index_to_theme_key(theme_key_to_index(key)), key);
+        }
+        assert_eq!(index_to_theme_key(99), "system");
     }
 }
