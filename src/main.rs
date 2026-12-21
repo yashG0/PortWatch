@@ -37,8 +37,18 @@ fn main() -> glib::ExitCode {
         .expect("Unable to set the text domain encoding");
     textdomain(GETTEXT_PACKAGE).expect("Unable to switch to the text domain");
 
-    // Load resources
-    let resources = gio::Resource::load(PKGDATADIR.to_owned() + "/portwatch.gresource")
+    // Load resources (prefer APPDIR / exe-relative path for relocatable AppImage bundles)
+    let gresource_path = std::env::var_os("APPDIR")
+        .map(|appdir| std::path::PathBuf::from(appdir).join("usr/share/portwatch/portwatch.gresource"))
+        .filter(|p| p.exists())
+        .or_else(|| {
+            std::env::current_exe().ok().and_then(|exe| {
+                let candidate = exe.parent()?.parent()?.join("share/portwatch/portwatch.gresource");
+                candidate.exists().then_some(candidate)
+            })
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from(PKGDATADIR).join("portwatch.gresource"));
+    let resources = gio::Resource::load(&gresource_path)
         .expect("Could not load resources");
     gio::resources_register(&resources);
 

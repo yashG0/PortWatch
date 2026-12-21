@@ -24,3 +24,10 @@
 # Local environment / debug captures
 .env
 *.log
+
+# Packaging build outputs
+/dist/
+/AppDir/
+/flatpak-build/
+/flatpak-repo/
+/.flatpak-builder/

@@ -1,7 +1,7 @@
 {
     "id" : "me.yashgaurkar.PortWatch",
     "runtime" : "org.gnome.Platform",
-    "runtime-version" : "master",
+    "runtime-version" : "51",
     "sdk" : "org.gnome.Sdk",
     "sdk-extensions" : [
         "org.freedesktop.Sdk.Extension.rust-stable"
@@ -42,8 +42,8 @@
             "buildsystem" : "meson",
             "sources" : [
                 {
-                    "type" : "git",
-                    "url" : "file:///home/yash/Projects"
+                    "type" : "dir",
+                    "path" : "."
                 }
             ],
             "config-opts" : [
