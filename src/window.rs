@@ -480,11 +480,16 @@ impl PortwatchWindow {
                 Err(err) => {
                     if use_privileged {
                         imp.elevated_helper.set(false);
+                        let msg = if err.to_string().contains("dismissed") {
+                            "Authorization canceled — showing your processes only".to_string()
+                        } else {
+                            format!("Privileged scan failed: {err}")
+                        };
+                        imp.toast_overlay.add_toast(adw::Toast::new(&msg));
+                    } else {
+                        *imp.scan_error.borrow_mut() = Some(err.to_string());
+                        window.render_filtered_rows();
                     }
-                    *imp.scan_error.borrow_mut() = Some(err.to_string());
-                    window.render_filtered_rows();
-                    imp.toast_overlay
-                        .add_toast(adw::Toast::new(&format!("Scan failed: {err}")));
                 }
             }
         });
