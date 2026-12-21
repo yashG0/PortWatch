@@ -32,9 +32,83 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gio, glib};
 use portwatch_core::{
-    scan_listening_ports, terminate_and_confirm_exit, BindScope, ExitConfirmation, PortEntry,
-    ProcessInfo, Protocol, ScanSnapshot, TerminationSignal, VerifiedTarget,
+    scan_listening_ports, terminate_and_confirm_exit, BindScope, ExitConfirmation, ListenerSocket,
+    PortEntry, ProcessInfo, Protocol, ScanSnapshot, TerminationSignal, VerifiedTarget,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DisplayEntry {
+    sockets: Vec<ListenerSocket>,
+    processes: Vec<ProcessInfo>,
+}
+
+impl DisplayEntry {
+    fn port(&self) -> u16 {
+        self.sockets[0].port
+    }
+
+    fn bind_scope(&self) -> BindScope {
+        self.sockets[0].bind_scope
+    }
+
+    fn primary_uid(&self) -> u32 {
+        self.sockets[0].uid
+    }
+
+    fn primary_socket(&self) -> &ListenerSocket {
+        &self.sockets[0]
+    }
+}
+
+fn scope_tag(scope: BindScope) -> u8 {
+    match scope {
+        BindScope::Loopback => 0,
+        BindScope::AllInterfaces => 1,
+        BindScope::SpecificInterface => 2,
+    }
+}
+
+fn group_entries(entries: &[PortEntry]) -> Vec<DisplayEntry> {
+    type GroupKey = (bool, u16, u8, Vec<u32>, u32);
+    let mut grouped: Vec<(GroupKey, DisplayEntry)> = Vec::new();
+
+    for entry in entries {
+        let key: GroupKey = if entry.processes.is_empty() {
+            (
+                false,
+                entry.socket.port,
+                scope_tag(entry.socket.bind_scope),
+                Vec::new(),
+                entry.socket.uid,
+            )
+        } else {
+            let mut pids: Vec<u32> = entry.processes.iter().map(|p| p.pid).collect();
+            pids.sort_unstable();
+            pids.dedup();
+            (
+                true,
+                entry.socket.port,
+                scope_tag(entry.socket.bind_scope),
+                pids,
+                0,
+            )
+        };
+
+        if let Some((_, existing)) = grouped.iter_mut().find(|(k, _)| *k == key) {
+            existing.sockets.push(entry.socket.clone());
+        } else {
+            grouped.push((
+                key,
+                DisplayEntry {
+                    sockets: vec![entry.socket.clone()],
+                    processes: entry.processes.clone(),
+                },
+            ));
+        }
+    }
+
+    grouped.into_iter().map(|(_, d)| d).collect()
+}
 
 const EXIT_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -393,15 +467,16 @@ impl PortwatchWindow {
 
         let my_uid = current_uid();
         let entries = imp.entries.borrow();
+        let display_entries = group_entries(&entries);
         let mut user_count = 0usize;
         let mut system_count = 0usize;
 
-        for entry in entries.iter() {
+        for entry in &display_entries {
             if !Self::matches_scope(entry, scope_mode) || !Self::matches_query(entry, &query) {
                 continue;
             }
             let row = self.build_entry_row(entry);
-            if is_user_socket(entry.socket.uid, my_uid) {
+            if is_user_socket(entry.primary_uid(), my_uid) {
                 user_count += 1;
                 imp.user_group.add(&row);
                 imp.user_rows.borrow_mut().push(row);
@@ -416,28 +491,26 @@ impl PortwatchWindow {
         imp.system_group.set_visible(system_count > 0);
     }
 
-    fn matches_scope(entry: &PortEntry, scope_mode: &str) -> bool {
+    fn matches_scope(entry: &DisplayEntry, scope_mode: &str) -> bool {
         match scope_mode {
             "exposed" => matches!(
-                entry.socket.bind_scope,
+                entry.bind_scope(),
                 BindScope::AllInterfaces | BindScope::SpecificInterface
             ),
-            "local" => entry.socket.bind_scope == BindScope::Loopback,
+            "local" => entry.bind_scope() == BindScope::Loopback,
             _ => true,
         }
     }
 
-    fn matches_query(entry: &PortEntry, query: &str) -> bool {
+    fn matches_query(entry: &DisplayEntry, query: &str) -> bool {
         if query.is_empty() {
             return true;
         }
-        if entry.socket.port.to_string().contains(query)
+        if entry.port().to_string().contains(query)
             || entry
-                .socket
-                .local_addr
-                .to_string()
-                .to_lowercase()
-                .contains(query)
+                .sockets
+                .iter()
+                .any(|s| s.local_addr.to_string().to_lowercase().contains(query))
         {
             return true;
         }
@@ -457,18 +530,34 @@ impl PortwatchWindow {
         false
     }
 
-    fn build_entry_row(&self, entry: &PortEntry) -> adw::ActionRow {
-        let proto = match entry.socket.protocol {
-            Protocol::Tcp4 => "TCP4",
-            Protocol::Tcp6 => "TCP6",
+    fn build_entry_row(&self, entry: &DisplayEntry) -> adw::ActionRow {
+        let primary = entry.primary_socket();
+        let proto_label = if entry.sockets.len() > 1 {
+            let mut tags = Vec::new();
+            for s in &entry.sockets {
+                let tag = match s.protocol {
+                    Protocol::Tcp4 => "TCP4",
+                    Protocol::Tcp6 => "TCP6",
+                };
+                if !tags.contains(&tag) {
+                    tags.push(tag);
+                }
+            }
+            tags.join(" + ")
+        } else {
+            match primary.protocol {
+                Protocol::Tcp4 => "TCP4".to_string(),
+                Protocol::Tcp6 => "TCP6".to_string(),
+            }
         };
 
         let title = match entry.processes.as_slice() {
             [] => format!(
                 ":{} — System / Other User (UID {})",
-                entry.socket.port, entry.socket.uid
+                entry.port(),
+                entry.primary_uid()
             ),
-            [p] => format!(":{} — {} (PID {})", entry.socket.port, p.comm, p.pid),
+            [p] => format!(":{} — {} (PID {})", entry.port(), p.comm, p.pid),
             many => {
                 let pid_list = many
                     .iter()
@@ -477,7 +566,7 @@ impl PortwatchWindow {
                     .join(", ");
                 format!(
                     ":{} — {} processes (PID {})",
-                    entry.socket.port,
+                    entry.port(),
                     many.len(),
                     pid_list
                 )
@@ -487,7 +576,7 @@ impl PortwatchWindow {
         let subtitle = match entry.processes.as_slice() {
             [] => format!(
                 "{} ({}) • Click 'Relaunch as Root' above to inspect",
-                entry.socket.local_addr, proto
+                primary.local_addr, proto_label
             ),
             [p] => {
                 let unit_tag = p
@@ -497,7 +586,7 @@ impl PortwatchWindow {
                     .unwrap_or_default();
                 format!(
                     "{} ({}){}\n{}",
-                    entry.socket.local_addr, proto, unit_tag, p.cmdline
+                    primary.local_addr, proto_label, unit_tag, p.cmdline
                 )
             }
             many => {
@@ -508,7 +597,7 @@ impl PortwatchWindow {
                     .join(", ");
                 format!(
                     "{} ({}) • shared socket\n{}",
-                    entry.socket.local_addr, proto, summary
+                    primary.local_addr, proto_label, summary
                 )
             }
         };
@@ -520,7 +609,7 @@ impl PortwatchWindow {
             .activatable(true)
             .build();
 
-        let (scope_label, css_class) = match entry.socket.bind_scope {
+        let (scope_label, css_class) = match entry.bind_scope() {
             BindScope::Loopback => ("Local", "success"),
             BindScope::AllInterfaces => ("Exposed", "warning"),
             BindScope::SpecificInterface => ("LAN", "accent"),
@@ -543,9 +632,9 @@ impl PortwatchWindow {
             kill_btn.add_css_class("flat");
             kill_btn.add_css_class("destructive-action");
 
-            let port = entry.socket.port;
-            let inode = entry.socket.inode;
-            let socket_uid = entry.socket.uid;
+            let port = primary.port;
+            let inode = primary.inode;
+            let socket_uid = primary.uid;
             let window = self.clone();
             kill_btn.connect_clicked(move |_| {
                 window.confirm_and_terminate(
@@ -573,19 +662,16 @@ impl PortwatchWindow {
         row
     }
 
-    fn show_inspector_dialog(&self, entry: &PortEntry) {
-        let proto = match entry.socket.protocol {
-            Protocol::Tcp4 => "TCP4",
-            Protocol::Tcp6 => "TCP6",
-        };
-        let scope = match entry.socket.bind_scope {
+    fn show_inspector_dialog(&self, entry: &DisplayEntry) {
+        let primary = entry.primary_socket();
+        let scope = match entry.bind_scope() {
             BindScope::Loopback => "Loopback (Local Only)",
             BindScope::AllInterfaces => "All Interfaces (Network Exposed)",
             BindScope::SpecificInterface => "Specific LAN Interface",
         };
 
         let dialog = adw::Dialog::builder()
-            .title(format!("Port :{} Inspector", entry.socket.port))
+            .title(format!("Port :{} Inspector", entry.port()))
             .content_width(520)
             .content_height(460)
             .build();
@@ -599,15 +685,20 @@ impl PortwatchWindow {
         let sock_group = adw::PreferencesGroup::builder()
             .title("Socket Details")
             .build();
-        sock_group.add(&Self::detail_row(
-            "Endpoint",
-            &format!("{}:{} ({})", entry.socket.local_addr, entry.socket.port, proto),
-        ));
         sock_group.add(&Self::detail_row("Exposure Scope", scope));
-        sock_group.add(&Self::detail_row(
-            "Kernel Inode / UID",
-            &format!("inode {} • uid {}", entry.socket.inode, entry.socket.uid),
-        ));
+        for sock in &entry.sockets {
+            let proto = match sock.protocol {
+                Protocol::Tcp4 => "TCP4",
+                Protocol::Tcp6 => "TCP6",
+            };
+            sock_group.add(&Self::detail_row(
+                &format!("{} Endpoint", proto),
+                &format!(
+                    "{}:{} • inode {} • uid {}",
+                    sock.local_addr, sock.port, sock.inode, sock.uid
+                ),
+            ));
+        }
         page.add(&sock_group);
 
         let group_title = if entry.processes.len() > 1 {
@@ -668,9 +759,9 @@ impl PortwatchWindow {
                     .build();
                 kill_btn.add_css_class("destructive-action");
 
-                let port = entry.socket.port;
-                let inode = entry.socket.inode;
-                let socket_uid = entry.socket.uid;
+                let port = primary.port;
+                let inode = primary.inode;
+                let socket_uid = primary.uid;
                 let proc_term = proc.clone();
                 let win_term = self.clone();
                 let dlg_term = dialog.clone();
@@ -924,5 +1015,72 @@ mod tests {
         assert!(is_user_socket(1000, 1000));
         assert!(!is_user_socket(0, 1000));
         assert!(!is_user_socket(999, 1000));
+    }
+
+    fn make_entry(
+        protocol: Protocol,
+        port: u16,
+        uid: u32,
+        inode: u64,
+        scope: BindScope,
+        pids: &[u32],
+    ) -> PortEntry {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        let local_addr = match (protocol, scope) {
+            (Protocol::Tcp4, BindScope::Loopback) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            (Protocol::Tcp6, BindScope::Loopback) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            (Protocol::Tcp4, _) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            (Protocol::Tcp6, _) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        };
+        let processes = pids
+            .iter()
+            .map(|&pid| ProcessInfo {
+                pid,
+                comm: format!("proc-{pid}"),
+                cmdline: format!("proc-{pid}"),
+                exe: None,
+                cwd: None,
+                parent_chain: vec![],
+                systemd_unit: None,
+                start_time: Some(100),
+            })
+            .collect();
+        PortEntry {
+            socket: ListenerSocket {
+                protocol,
+                local_addr,
+                port,
+                uid,
+                inode,
+                bind_scope: scope,
+            },
+            processes,
+        }
+    }
+
+    #[test]
+    fn group_entries_merges_only_when_all_criteria_match() {
+        let entries = vec![
+            // Same port, PID, scope -> merge
+            make_entry(Protocol::Tcp4, 3000, 1000, 1, BindScope::Loopback, &[10]),
+            make_entry(Protocol::Tcp6, 3000, 1000, 2, BindScope::Loopback, &[10]),
+            // Same port, PID, different scope -> do NOT merge
+            make_entry(Protocol::Tcp4, 3000, 1000, 3, BindScope::AllInterfaces, &[10]),
+            // Same port, scope, different PID -> do NOT merge
+            make_entry(Protocol::Tcp4, 3000, 1000, 4, BindScope::Loopback, &[20]),
+            // Unreadable same port, UID, scope -> merge
+            make_entry(Protocol::Tcp4, 53, 0, 5, BindScope::AllInterfaces, &[]),
+            make_entry(Protocol::Tcp6, 53, 0, 6, BindScope::AllInterfaces, &[]),
+            // Unreadable different UID -> do NOT merge
+            make_entry(Protocol::Tcp4, 53, 999, 7, BindScope::AllInterfaces, &[]),
+        ];
+
+        let grouped = group_entries(&entries);
+        assert_eq!(grouped.len(), 5);
+        assert_eq!(grouped[0].sockets.len(), 2);
+        assert_eq!(grouped[1].sockets.len(), 1);
+        assert_eq!(grouped[2].sockets.len(), 1);
+        assert_eq!(grouped[3].sockets.len(), 2);
+        assert_eq!(grouped[4].sockets.len(), 1);
     }
 }
