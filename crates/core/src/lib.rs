@@ -367,16 +367,22 @@ pub fn check_target_guards(target: &VerifiedTarget) -> Result<(), &'static str> 
     Ok(())
 }
 
-fn parse_systemd_unit(cgroup_content: &str) -> Option<String> {
+pub fn parse_systemd_unit(cgroup_content: &str) -> Option<String> {
+    let mut deepest: Option<(usize, &str)> = None;
     for line in cgroup_content.lines() {
-        let path = line.split(':').nth(2)?;
-        for segment in path.split('/') {
-            if segment.ends_with(".service") {
-                return Some(segment.to_string());
+        let Some(path) = line.split(':').nth(2) else {
+            continue;
+        };
+        for (depth, segment) in path.split('/').enumerate() {
+            if segment.ends_with(".service") && !segment.starts_with("user@") {
+                match deepest {
+                    Some((best_depth, _)) if depth < best_depth => {}
+                    _ => deepest = Some((depth, segment)),
+                }
             }
         }
     }
-    None
+    deepest.map(|(_, seg)| seg.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -727,5 +733,44 @@ mod tests {
         if let Err(payload) = result {
             std::panic::resume_unwind(payload);
         }
+    }
+
+    #[test]
+    fn parse_systemd_unit_returns_deepest_non_user_service() {
+        assert_eq!(
+            parse_systemd_unit(
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/myapp.service\n"
+            ),
+            Some("myapp.service".to_string())
+        );
+        assert_eq!(
+            parse_systemd_unit(
+                "0::/user.slice/user-1000.slice/user@1000.service/session.slice/dbus-broker.service\n"
+            ),
+            Some("dbus-broker.service".to_string())
+        );
+        assert_eq!(
+            parse_systemd_unit("0::/user.slice/user-1000.slice/user@1000.service\n"),
+            None
+        );
+        assert_eq!(
+            parse_systemd_unit(
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-foo.scope\n"
+            ),
+            None
+        );
+        assert_eq!(
+            parse_systemd_unit("0::/system.slice/parent.service/child.service\n"),
+            Some("child.service".to_string())
+        );
+        assert_eq!(
+            parse_systemd_unit("0::/system.slice/sshd.service\n"),
+            Some("sshd.service".to_string())
+        );
+        let cgroup_v1 = "\nmalformed-line\n12:memory:/system.slice\n1:name=systemd:/user.slice/user-1000.slice/user@1000.service/app.slice/worker.service\n";
+        assert_eq!(
+            parse_systemd_unit(cgroup_v1),
+            Some("worker.service".to_string())
+        );
     }
 }
