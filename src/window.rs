@@ -241,8 +241,6 @@ mod imp {
         #[template_child]
         pub refresh_button: TemplateChild<gtk::Button>,
         #[template_child]
-        pub auto_refresh_toggle: TemplateChild<gtk::ToggleButton>,
-        #[template_child]
         pub search_bar: TemplateChild<gtk::SearchBar>,
         #[template_child]
         pub search_entry: TemplateChild<gtk::SearchEntry>,
@@ -273,7 +271,6 @@ mod imp {
         fn default() -> Self {
             Self {
                 refresh_button: TemplateChild::default(),
-                auto_refresh_toggle: TemplateChild::default(),
                 search_bar: TemplateChild::default(),
                 search_entry: TemplateChild::default(),
                 privilege_banner: TemplateChild::default(),
@@ -324,13 +321,18 @@ mod imp {
                 }
             ));
 
-            self.auto_refresh_toggle.connect_toggled(glib::clone!(
+            let auto_refresh_action =
+                gio::SimpleAction::new_stateful("auto-refresh", None, &false.to_variant());
+            auto_refresh_action.connect_change_state(glib::clone!(
                 #[weak]
                 obj,
-                move |btn| {
-                    obj.set_auto_refresh(btn.is_active());
+                move |action, state| {
+                    let enabled = state.and_then(|s| s.get::<bool>()).unwrap_or(false);
+                    action.set_state(&enabled.to_variant());
+                    obj.set_auto_refresh(enabled);
                 }
             ));
+            obj.add_action(&auto_refresh_action);
 
             self.privilege_banner.connect_button_clicked(glib::clone!(
                 #[weak]

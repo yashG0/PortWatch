@@ -16,12 +16,6 @@
                 <property name="tooltip-text" translatable="yes">Refresh Ports Now</property>
               </object>
             </child>
-            <child type="start">
-              <object class="GtkToggleButton" id="auto_refresh_toggle">
-                <property name="icon-name">media-playlist-repeat-symbolic</property>
-                <property name="tooltip-text" translatable="yes">Auto-Refresh Every 2 Seconds</property>
-              </object>
-            </child>
             <child type="end">
               <object class="GtkMenuButton">
                 <property name="primary">True</property>
@@ -71,19 +65,22 @@
                         </style>
                         <child>
                           <object class="GtkToggleButton" id="filter_all_btn">
-                            <property name="label" translatable="yes">All Sockets</property>
+                            <property name="label" translatable="yes">All</property>
+                            <property name="tooltip-text" translatable="yes">Show all listening TCP sockets</property>
                             <property name="active">True</property>
                           </object>
                         </child>
                         <child>
                           <object class="GtkToggleButton" id="filter_exposed_btn">
-                            <property name="label" translatable="yes">Exposed (0.0.0.0 / ::)</property>
+                            <property name="label" translatable="yes">Exposed</property>
+                            <property name="tooltip-text" translatable="yes">Show sockets bound to all interfaces or LAN</property>
                             <property name="group">filter_all_btn</property>
                           </object>
                         </child>
                         <child>
                           <object class="GtkToggleButton" id="filter_local_btn">
-                            <property name="label" translatable="yes">Local Loopback</property>
+                            <property name="label" translatable="yes">Local</property>
+                            <property name="tooltip-text" translatable="yes">Show loopback-only sockets</property>
                             <property name="group">filter_all_btn</property>
                           </object>
                         </child>
@@ -109,6 +106,12 @@
     </property>
   </template>
   <menu id="primary_menu">
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">Auto-refresh</attribute>
+        <attribute name="action">win.auto-refresh</attribute>
+      </item>
+    </section>
     <section>
       <item>
         <attribute name="label" translatable="yes">_Preferences</attribute>
