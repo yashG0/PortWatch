@@ -28,3 +28,61 @@
   font-weight: 700;
   letter-spacing: 0.02em;
 }
+
+/* Visual theme selector cards (GNOME Text Editor style) */
+.theme-selector {
+  padding: 6px 0;
+}
+
+button.theme-card {
+  background: none;
+  border: none;
+  box-shadow: none;
+  padding: 6px;
+  border-radius: 14px;
+}
+
+button.theme-card .theme-preview {
+  min-width: 88px;
+  min-height: 60px;
+  border-radius: 10px;
+  border: 2px solid color-mix(in srgb, currentColor 14%, transparent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+button.theme-card:hover .theme-preview {
+  border-color: color-mix(in srgb, var(--accent-bg-color) 55%, transparent);
+}
+
+button.theme-card:checked .theme-preview {
+  border-color: var(--accent-bg-color);
+  box-shadow: 0 0 0 1px var(--accent-bg-color);
+}
+
+.theme-preview-system {
+  background: linear-gradient(90deg, #f6f5f4 50%, #242424 50%);
+}
+
+.theme-preview-light {
+  background: linear-gradient(180deg, #ebebeb 0 28%, #fafafa 28% 100%);
+}
+
+.theme-preview-dark {
+  background: linear-gradient(180deg, #363636 0 28%, #1e1e1e 28% 100%);
+}
+
+.theme-check {
+  background-color: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+  border-radius: 9999px;
+  min-width: 22px;
+  min-height: 22px;
+  margin: 6px;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+button.theme-card:checked .theme-check {
+  opacity: 1;
+}

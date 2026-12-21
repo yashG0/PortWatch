@@ -153,32 +153,83 @@ impl PortwatchApplication {
 
         let dialog = adw::PreferencesDialog::builder()
             .title("Preferences")
+            .content_width(420)
+            .content_height(260)
             .build();
 
         let page = adw::PreferencesPage::new();
         let group = adw::PreferencesGroup::builder()
             .title("Appearance")
+            .description("Choose how PortWatch looks across light and dark styles")
             .build();
 
-        let model = gtk::StringList::new(&["Follow System", "Light", "Dark"]);
-        let theme_row = adw::ComboRow::builder()
-            .title("Theme")
-            .subtitle("Choose light, dark, or follow your system style")
-            .model(&model)
-            .selected(theme_key_to_index(&self.read_saved_theme()))
+        let selector = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(16)
+            .halign(gtk::Align::Center)
             .build();
+        selector.add_css_class("theme-selector");
 
-        theme_row.connect_selected_notify(glib::clone!(
-            #[weak(rename_to = app)]
-            self,
-            move |row| {
-                let key = index_to_theme_key(row.selected());
-                app.apply_theme(key);
-                app.save_theme(key);
+        let saved = self.read_saved_theme();
+        let mut first_btn: Option<gtk::ToggleButton> = None;
+
+        for (key, label, preview_class) in [
+            ("system", "System", "theme-preview-system"),
+            ("light", "Light", "theme-preview-light"),
+            ("dark", "Dark", "theme-preview-dark"),
+        ] {
+            let preview = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            preview.add_css_class("theme-preview");
+            preview.add_css_class(preview_class);
+
+            let check = gtk::Image::from_icon_name("object-select-symbolic");
+            check.set_pixel_size(12);
+            check.set_halign(gtk::Align::End);
+            check.set_valign(gtk::Align::End);
+            check.add_css_class("theme-check");
+
+            let overlay = gtk::Overlay::builder().child(&preview).build();
+            overlay.add_overlay(&check);
+
+            let caption = gtk::Label::new(Some(label));
+            caption.add_css_class("caption");
+            caption.set_margin_top(6);
+
+            let inner = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .halign(gtk::Align::Center)
+                .build();
+            inner.append(&overlay);
+            inner.append(&caption);
+
+            let btn = gtk::ToggleButton::builder()
+                .child(&inner)
+                .active(saved == key)
+                .tooltip_text(format!("Use {label} theme"))
+                .build();
+            btn.add_css_class("theme-card");
+
+            if let Some(first) = &first_btn {
+                btn.set_group(Some(first));
+            } else {
+                first_btn = Some(btn.clone());
             }
-        ));
 
-        group.add(&theme_row);
+            btn.connect_toggled(glib::clone!(
+                #[weak(rename_to = app)]
+                self,
+                move |b| {
+                    if b.is_active() {
+                        app.apply_theme(key);
+                        app.save_theme(key);
+                    }
+                }
+            ));
+
+            selector.append(&btn);
+        }
+
+        group.add(&selector);
         page.add(&group);
         dialog.add(&page);
         dialog.present(Some(&window));
@@ -217,22 +268,6 @@ fn parse_color_scheme(value: &str) -> adw::ColorScheme {
     }
 }
 
-fn theme_key_to_index(value: &str) -> u32 {
-    match normalize_theme_key(value) {
-        "light" => 1,
-        "dark" => 2,
-        _ => 0,
-    }
-}
-
-fn index_to_theme_key(index: u32) -> &'static str {
-    match index {
-        1 => "light",
-        2 => "dark",
-        _ => "system",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,13 +278,5 @@ mod tests {
         assert_eq!(parse_color_scheme("dark"), adw::ColorScheme::ForceDark);
         assert_eq!(parse_color_scheme("system"), adw::ColorScheme::Default);
         assert_eq!(parse_color_scheme("unknown"), adw::ColorScheme::Default);
-    }
-
-    #[test]
-    fn round_trips_theme_combo_indices() {
-        for key in ["system", "light", "dark"] {
-            assert_eq!(index_to_theme_key(theme_key_to_index(key)), key);
-        }
-        assert_eq!(index_to_theme_key(99), "system");
     }
 }
