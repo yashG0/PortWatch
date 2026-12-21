@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="src/icons/scalable/apps/me.yashgaurkar.PortWatch.svg" width="96" height="96" alt="PortWatch logo" />
+<img src="src/icons/scalable/apps/me.yashgaurkar.PortWatch.svg" width="112" height="112" alt="PortWatch logo" />
 
 # PortWatch
 
@@ -94,7 +94,37 @@ flowchart TB
 
 ## Installation
 
-### Prerequisites
+### Prebuilt v1.2.0 Packages
+
+| Target | Package | Size | Notes |
+| :--- | :--- | ---: | :--- |
+| **Headless Servers / CLI-only** | `portwatch-cli-1.2.0-x86_64-linux` | `468K` | Zero GTK/display dependencies (`libc` + `libgcc_s` only) |
+| **Desktop (Portable)** | `PortWatch-1.2.0-x86_64.AppImage` | `1.6M` | Full host `/proc` access; uses system GTK4 & libadwaita |
+| **Desktop (Flatpak)** | `PortWatch-1.2.0-x86_64.flatpak` | `657K` | Uses `org.gnome.Platform//51` *(sandboxed — see [caveats](#requirements--limitations))* |
+
+```bash
+# Headless server / CLI-only
+sudo install -m 755 portwatch-cli-1.2.0-x86_64-linux /usr/local/bin/portwatch-cli
+
+# AppImage
+chmod +x PortWatch-1.2.0-x86_64.AppImage
+./PortWatch-1.2.0-x86_64.AppImage
+
+# Flatpak
+flatpak install --user ./PortWatch-1.2.0-x86_64.flatpak
+flatpak run me.yashgaurkar.PortWatch
+```
+
+### Build CLI-Only from Source (No GTK Required)
+
+```bash
+cargo build --release -p portwatch-cli
+sudo install -m 755 target/release/portwatch-cli /usr/local/bin/portwatch-cli
+```
+
+### Build Full Desktop App from Source (Meson)
+
+#### Prerequisites
 
 | Distribution | Command |
 | :--- | :--- |
@@ -187,6 +217,7 @@ cargo fmt --check
 - **Linux Kernel 5.3+** required for `pidfd_open` and `pidfd_send_signal`.
 - **Network Namespaces** — `/proc/net/tcp*` reflects the host namespace; unexposed container ports are not listed unless published to the host.
 - **Unprivileged Visibility** — Non-root scans only read process metadata for your UID; use **Show System Processes** (or `sudo portwatch-cli list`) to inspect system listeners.
+- **Flatpak Sandbox** — Flatpak isolates PID/mount namespaces, so `/proc` inside the sandbox will not see host processes and `pkexec` cannot elevate host `portwatch-cli` directly without `flatpak-spawn --host`. Use the Meson install, AppImage, or standalone CLI binary for full host inspection.
 
 ---
 
