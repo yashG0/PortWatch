@@ -118,60 +118,136 @@ fn list_ports(filter_port: Option<u16>, json: bool) {
     }
 }
 
-fn handle_kill(args: &[String]) {
-    let force = args.iter().any(|a| a == "--force" || a == "-9");
-    let sig = if force {
-        TerminationSignal::Kill
-    } else {
-        TerminationSignal::Term
-    };
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum KillRequest {
+    ByPort {
+        port: u16,
+        signal: TerminationSignal,
+    },
+    ByPid {
+        pid: u32,
+        start_time: Option<u64>,
+        inode: Option<u64>,
+        signal: TerminationSignal,
+    },
+}
 
+fn parse_kill_args(args: &[String]) -> Result<KillRequest, String> {
+    let mut signal = TerminationSignal::Term;
     let mut port_arg: Option<u16> = None;
     let mut pid_arg: Option<u32> = None;
+    let mut start_time_arg: Option<u64> = None;
+    let mut inode_arg: Option<u64> = None;
     let mut iter = args.iter().peekable();
 
     while let Some(arg) = iter.next() {
         match arg.as_str() {
-            "--force" | "-9" => {}
+            "--force" | "-9" => signal = TerminationSignal::Kill,
             "--port" | "-p" => {
                 let Some(val) = iter.next().and_then(|s| s.parse::<u16>().ok()) else {
-                    eprintln!("Error: --port requires a valid TCP port number (1-65535).");
-                    process::exit(2);
+                    return Err(
+                        "Error: --port requires a valid TCP port number (1-65535).".to_string(),
+                    );
                 };
                 port_arg = Some(val);
+            }
+            "--start-time" => {
+                let Some(val) = iter.next().and_then(|s| s.parse::<u64>().ok()) else {
+                    return Err("Error: --start-time requires a valid integer.".to_string());
+                };
+                start_time_arg = Some(val);
+            }
+            "--inode" => {
+                let Some(val) = iter.next().and_then(|s| s.parse::<u64>().ok()) else {
+                    return Err("Error: --inode requires a valid integer.".to_string());
+                };
+                inode_arg = Some(val);
             }
             other => {
                 if let Some(val_str) = other.strip_prefix("--port=") {
                     let Ok(val) = val_str.parse::<u16>() else {
-                        eprintln!("Error: invalid port in '{other}'.");
-                        process::exit(2);
+                        return Err(format!("Error: invalid port in '{other}'."));
                     };
                     port_arg = Some(val);
+                } else if let Some(val_str) = other.strip_prefix("--start-time=") {
+                    let Ok(val) = val_str.parse::<u64>() else {
+                        return Err(format!("Error: invalid start-time in '{other}'."));
+                    };
+                    start_time_arg = Some(val);
+                } else if let Some(val_str) = other.strip_prefix("--inode=") {
+                    let Ok(val) = val_str.parse::<u64>() else {
+                        return Err(format!("Error: invalid inode in '{other}'."));
+                    };
+                    inode_arg = Some(val);
                 } else if pid_arg.is_none() {
                     let Ok(pid) = other.parse::<u32>() else {
-                        eprintln!("Usage: portwatch-cli kill (<PID> | --port <PORT>) [--force]");
-                        process::exit(2);
+                        return Err(
+                            "Usage: portwatch-cli kill (<PID> [--start-time <TICKS> --inode <INODE>] | --port <PORT>) [--force]".to_string(),
+                        );
                     };
                     pid_arg = Some(pid);
                 } else {
-                    eprintln!("Unexpected argument: {other}");
-                    process::exit(2);
+                    return Err(format!("Unexpected argument: {other}"));
                 }
             }
         }
     }
 
-    let target = match (port_arg, pid_arg) {
+    match (port_arg, pid_arg) {
         (Some(_), Some(_)) => {
-            eprintln!("Error: specify either <PID> or --port <PORT>, not both.");
-            process::exit(2);
+            Err("Error: specify either <PID> or --port <PORT>, not both.".to_string())
         }
-        (None, None) => {
-            eprintln!("Usage: portwatch-cli kill (<PID> | --port <PORT>) [--force]");
-            process::exit(2);
+        (None, None) => Err(
+            "Usage: portwatch-cli kill (<PID> [--start-time <TICKS> --inode <INODE>] | --port <PORT>) [--force]".to_string(),
+        ),
+        (Some(_), None) if start_time_arg.is_some() || inode_arg.is_some() => {
+            Err("Error: --start-time and --inode can only be used with <PID>.".to_string())
         }
-        (Some(port), None) => resolve_target_by_port(port),
-        (None, Some(pid)) => resolve_target_by_pid(pid),
+        (Some(port), None) => Ok(KillRequest::ByPort { port, signal }),
+        (None, Some(pid)) => {
+            if start_time_arg.is_some() != inode_arg.is_some() {
+                return Err(
+                    "Error: --start-time and --inode must be supplied together.".to_string(),
+                );
+            }
+            Ok(KillRequest::ByPid {
+                pid,
+                start_time: start_time_arg,
+                inode: inode_arg,
+                signal,
+            })
+        }
+    }
+}
+
+fn handle_kill(args: &[String]) {
+    let request = parse_kill_args(args).unwrap_or_else(|msg| {
+        eprintln!("{msg}");
+        process::exit(2);
+    });
+
+    let (target, sig) = match request {
+        KillRequest::ByPort { port, signal } => (resolve_target_by_port(port), signal),
+        KillRequest::ByPid {
+            pid,
+            start_time: Some(start_time),
+            inode: Some(inode),
+            signal,
+        } => (
+            VerifiedTarget {
+                pid,
+                start_time,
+                inode,
+                systemd_unit: None,
+            },
+            signal,
+        ),
+        KillRequest::ByPid {
+            pid,
+            start_time: _,
+            inode: _,
+            signal,
+        } => (resolve_target_by_pid(pid), signal),
     };
 
     let status = terminate_and_confirm_exit(&target, sig, EXIT_WAIT_TIMEOUT);
@@ -348,7 +424,7 @@ fn print_help() {
     println!("  portwatch-cli [list] [--json]               List all listening TCP4/TCP6 sockets");
     println!("  portwatch-cli --port <PORT> [--json]        Filter listeners by port number");
     println!("  portwatch-cli kill --port <PORT> [--force]  Terminate listener on <PORT> with verified identity");
-    println!("  portwatch-cli kill <PID> [--force]          Terminate <PID> using pidfd + start_time guards");
+    println!("  portwatch-cli kill <PID> [--start-time <TICKS> --inode <INODE>] [--force]");
 }
 
 #[cfg(test)]
@@ -452,5 +528,63 @@ mod tests {
         assert!(resolve_port_from_snapshot(&unowned, 9000)
             .unwrap_err()
             .contains("7777"));
+    }
+
+    #[test]
+    fn parse_kill_args_accepts_pid_with_start_time_and_inode() {
+        let args: Vec<String> = [
+            "4321",
+            "--start-time",
+            "987654",
+            "--inode",
+            "12345",
+            "--force",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let req = parse_kill_args(&args).expect("valid args");
+        assert_eq!(
+            req,
+            KillRequest::ByPid {
+                pid: 4321,
+                start_time: Some(987654),
+                inode: Some(12345),
+                signal: TerminationSignal::Kill,
+            }
+        );
+    }
+
+    #[test]
+    fn parse_kill_args_rejects_partial_or_port_combined_identity_flags() {
+        let only_start: Vec<String> = ["4321", "--start-time", "987654"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(parse_kill_args(&only_start)
+            .unwrap_err()
+            .contains("must be supplied together"));
+
+        let port_with_inode: Vec<String> = ["--port", "8080", "--inode", "12345"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(parse_kill_args(&port_with_inode)
+            .unwrap_err()
+            .contains("only be used with <PID>"));
+
+        let equals_syntax: Vec<String> = ["4321", "--start-time=100", "--inode=200"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            parse_kill_args(&equals_syntax).expect("equals syntax"),
+            KillRequest::ByPid {
+                pid: 4321,
+                start_time: Some(100),
+                inode: Some(200),
+                signal: TerminationSignal::Term,
+            }
+        );
     }
 }

@@ -86,6 +86,21 @@ fn resolve_cli_path() -> PathBuf {
     PathBuf::from("/usr/local/bin/portwatch-cli")
 }
 
+fn build_privileged_kill_args(target: &VerifiedTarget, signal: TerminationSignal) -> Vec<String> {
+    let mut args = vec![
+        "kill".to_string(),
+        target.pid.to_string(),
+        "--start-time".to_string(),
+        target.start_time.to_string(),
+        "--inode".to_string(),
+        target.inode.to_string(),
+    ];
+    if signal == TerminationSignal::Kill {
+        args.push("--force".to_string());
+    }
+    args
+}
+
 fn scan_ports_privileged() -> io::Result<ScanSnapshot> {
     let cli_path = resolve_cli_path();
     let output = Command::new("pkexec")
@@ -755,18 +770,19 @@ impl PortwatchWindow {
             let handle = gio::spawn_blocking(move || {
                 if is_other_user {
                     let cli_path = resolve_cli_path();
+                    let args = build_privileged_kill_args(&target_for_exit, signal);
                     let mut cmd = Command::new("pkexec");
-                    cmd.arg(&cli_path)
-                        .args(["kill", "--port", &port.to_string()]);
-                    if signal == TerminationSignal::Kill {
-                        cmd.arg("--force");
-                    }
+                    cmd.arg(&cli_path).args(&args);
                     match cmd.output() {
                         Ok(out) if out.status.success() => ExitConfirmation::Exited,
                         Ok(out) => {
                             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                             if err.contains("still running") {
                                 ExitConfirmation::StillRunning
+                            } else if err.contains("identity mismatch") {
+                                ExitConfirmation::IdentityMismatch(
+                                    "privileged helper identity verification failed",
+                                )
                             } else if err.contains("Blocked") {
                                 ExitConfirmation::Blocked("blocked by privileged helper guard")
                             } else {
@@ -816,5 +832,40 @@ impl PortwatchWindow {
         });
 
         dialog.present(Some(self));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn privileged_kill_args_pass_identity_and_never_port() {
+        let target = VerifiedTarget {
+            pid: 5150,
+            start_time: 123456,
+            inode: 7890,
+            systemd_unit: None,
+        };
+        let term_args = build_privileged_kill_args(&target, TerminationSignal::Term);
+        assert_eq!(
+            term_args,
+            vec!["kill", "5150", "--start-time", "123456", "--inode", "7890"]
+        );
+        assert!(!term_args.iter().any(|a| a == "--port" || a == "-p"));
+
+        let kill_args = build_privileged_kill_args(&target, TerminationSignal::Kill);
+        assert_eq!(
+            kill_args,
+            vec![
+                "kill",
+                "5150",
+                "--start-time",
+                "123456",
+                "--inode",
+                "7890",
+                "--force"
+            ]
+        );
     }
 }
