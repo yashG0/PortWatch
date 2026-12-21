@@ -605,33 +605,6 @@ impl PortwatchWindow {
         badge.set_margin_end(6);
         row.add_suffix(&badge);
 
-        if entry.processes.len() == 1 {
-            let proc_info = entry.processes[0].clone();
-            let kill_btn = gtk::Button::builder()
-                .icon_name("process-stop-symbolic")
-                .tooltip_text("Terminate Process (SIGTERM via pidfd)")
-                .valign(gtk::Align::Center)
-                .build();
-            kill_btn.add_css_class("flat");
-            kill_btn.add_css_class("destructive-action");
-
-            let port = primary.port;
-            let inode = primary.inode;
-            let socket_uid = primary.uid;
-            let window = self.clone();
-            kill_btn.connect_clicked(move |_| {
-                window.confirm_and_terminate(
-                    port,
-                    inode,
-                    socket_uid,
-                    &proc_info,
-                    TerminationSignal::Term,
-                );
-            });
-
-            row.add_suffix(&kill_btn);
-        }
-
         let chevron = gtk::Image::from_icon_name("go-next-symbolic");
         chevron.add_css_class("dim-label");
         row.add_suffix(&chevron);
@@ -732,15 +705,21 @@ impl PortwatchWindow {
                     .margin_bottom(12)
                     .build();
 
+                let term_label = if entry.processes.len() > 1 {
+                    format!("Stop Process (PID {})", proc.pid)
+                } else {
+                    "Stop Process".to_string()
+                };
                 let term_btn = gtk::Button::builder()
-                    .label(&format!("Terminate PID {} (SIGTERM)", proc.pid))
+                    .label(&term_label)
+                    .tooltip_text("Send SIGTERM via pidfd with identity check")
                     .build();
-                term_btn.add_css_class("suggested-action");
+                term_btn.add_css_class("destructive-action");
 
                 let kill_btn = gtk::Button::builder()
-                    .label(&format!("Force Kill PID {} (SIGKILL)", proc.pid))
+                    .label("Force Kill (SIGKILL)")
+                    .tooltip_text("Send SIGKILL via pidfd with identity check")
                     .build();
-                kill_btn.add_css_class("destructive-action");
 
                 let port = primary.port;
                 let inode = primary.inode;
