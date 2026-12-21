@@ -695,8 +695,8 @@ impl PortwatchWindow {
 
         let dialog = adw::Dialog::builder()
             .title(format!("Port :{} Inspector", entry.port()))
-            .content_width(520)
-            .content_height(540)
+            .content_width(540)
+            .content_height(560)
             .build();
 
         let toolbar = adw::ToolbarView::new();
@@ -704,68 +704,96 @@ impl PortwatchWindow {
         toolbar.add_top_bar(&header);
 
         let page = adw::PreferencesPage::new();
-
-        let group_title = if entry.processes.len() > 1 {
-            format!("Owning Processes ({})", entry.processes.len())
-        } else {
-            "Owning Process".to_string()
-        };
-        let proc_group = adw::PreferencesGroup::builder()
-            .title(group_title)
-            .build();
-
         let browser_url = browser_url_for_entry(entry);
 
         if entry.processes.is_empty() {
-            proc_group.add(&Self::detail_row(
+            let hero_group = adw::PreferencesGroup::new();
+            let hero = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(6)
+                .halign(gtk::Align::Center)
+                .build();
+            hero.add_css_class("inspector-hero");
+
+            let port_pill = gtk::Label::new(Some(&format!(":{}", entry.port())));
+            port_pill.set_halign(gtk::Align::Center);
+            port_pill.add_css_class("inspector-port-pill");
+            port_pill.add_css_class("numeric");
+            hero.append(&port_pill);
+
+            let name_label = gtk::Label::new(Some("System listener"));
+            name_label.add_css_class("title-2");
+            hero.append(&name_label);
+
+            let sub_label = gtk::Label::new(Some(&format!("UID {} • {}", entry.primary_uid(), scope)));
+            sub_label.add_css_class("dim-label");
+            hero.append(&sub_label);
+
+            if let Some(url) = &browser_url {
+                let open_btn = self.make_open_browser_button(url);
+                open_btn.set_halign(gtk::Align::Center);
+                open_btn.add_css_class("pill");
+                open_btn.add_css_class("inspector-actions");
+                hero.append(&open_btn);
+            }
+            hero_group.add(&hero);
+            page.add(&hero_group);
+
+            let restricted_group = adw::PreferencesGroup::builder()
+                .title("Owning Process")
+                .build();
+            restricted_group.add(&Self::detail_row(
                 "Restricted Process",
                 "Owned by another user. Click 'Show System Processes' on the main banner to inspect via PolicyKit.",
             ));
-            if let Some(url) = &browser_url {
-                let open_btn = self.make_open_browser_button(url);
-                let btn_box = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Horizontal)
-                    .halign(gtk::Align::End)
-                    .margin_top(8)
-                    .build();
-                btn_box.append(&open_btn);
-                proc_group.add(&btn_box);
-            }
+            page.add(&restricted_group);
         } else {
-            for proc in &entry.processes {
-                proc_group.add(&self.copy_detail_row(
-                    "Process / PID",
-                    &format!("{} (PID {})", proc.comm, proc.pid),
-                    &proc.pid.to_string(),
-                    "Copy PID",
-                ));
-                if let Some(unit) = &proc.systemd_unit {
-                    proc_group.add(&Self::detail_row("Systemd Unit", unit));
+            for (idx, proc) in entry.processes.iter().enumerate() {
+                // Hero header + always-visible action buttons in their own group
+                let hero_group = adw::PreferencesGroup::new();
+                let hero = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Vertical)
+                    .spacing(6)
+                    .halign(gtk::Align::Center)
+                    .build();
+                hero.add_css_class("inspector-hero");
+
+                if idx == 0 {
+                    let port_pill = gtk::Label::new(Some(&format!(":{}", entry.port())));
+                    port_pill.set_halign(gtk::Align::Center);
+                    port_pill.add_css_class("inspector-port-pill");
+                    port_pill.add_css_class("numeric");
+                    hero.append(&port_pill);
                 }
-                if let Some(cwd) = &proc.cwd {
-                    let cwd_str = cwd.display().to_string();
-                    proc_group.add(&self.copy_detail_row(
-                        "Folder",
-                        &cwd_str,
-                        &cwd_str,
-                        "Copy folder path",
-                    ));
-                }
+
+                let name_label = gtk::Label::new(Some(&proc.comm));
+                name_label.add_css_class("title-2");
+                hero.append(&name_label);
+
+                let subtitle_text = if let Some(unit) = &proc.systemd_unit {
+                    format!("PID {} • {}", proc.pid, unit)
+                } else {
+                    format!("PID {} • {}", proc.pid, row_subtitle_for_process(proc))
+                };
+                let sub_label = gtk::Label::new(Some(&subtitle_text));
+                sub_label.add_css_class("dim-label");
+                hero.append(&sub_label);
 
                 let btn_box = gtk::Box::builder()
                     .orientation(gtk::Orientation::Horizontal)
-                    .spacing(12)
-                    .halign(gtk::Align::End)
-                    .margin_top(8)
-                    .margin_bottom(12)
+                    .spacing(10)
+                    .halign(gtk::Align::Center)
                     .build();
+                btn_box.add_css_class("inspector-actions");
 
                 if let Some(url) = &browser_url {
-                    btn_box.append(&self.make_open_browser_button(url));
+                    let open_btn = self.make_open_browser_button(url);
+                    open_btn.add_css_class("pill");
+                    btn_box.append(&open_btn);
                 }
 
                 let term_label = if entry.processes.len() > 1 {
-                    format!("Stop Process (PID {})", proc.pid)
+                    format!("Stop PID {}", proc.pid)
                 } else {
                     "Stop Process".to_string()
                 };
@@ -774,11 +802,13 @@ impl PortwatchWindow {
                     .tooltip_text("Send SIGTERM via pidfd with identity check")
                     .build();
                 term_btn.add_css_class("destructive-action");
+                term_btn.add_css_class("pill");
 
                 let kill_btn = gtk::Button::builder()
-                    .label("Force Kill (SIGKILL)")
+                    .label("Force Kill")
                     .tooltip_text("Send SIGKILL via pidfd with identity check")
                     .build();
+                kill_btn.add_css_class("pill");
 
                 let port = primary.port;
                 let inode = primary.inode;
@@ -813,33 +843,70 @@ impl PortwatchWindow {
 
                 btn_box.append(&term_btn);
                 btn_box.append(&kill_btn);
-                proc_group.add(&btn_box);
+                hero.append(&btn_box);
+                hero_group.add(&hero);
+                page.add(&hero_group);
 
+                let details_title = if entry.processes.len() > 1 {
+                    format!("Process Details (PID {})", proc.pid)
+                } else {
+                    "Details".to_string()
+                };
+                let details_group = adw::PreferencesGroup::builder()
+                    .title(details_title)
+                    .build();
+
+                details_group.add(&self.copy_detail_row(
+                    "Process / PID",
+                    &format!("{} (PID {})", proc.comm, proc.pid),
+                    &proc.pid.to_string(),
+                    "Copy PID",
+                ));
+                if let Some(unit) = &proc.systemd_unit {
+                    details_group.add(&Self::detail_row("Systemd Unit", unit));
+                }
+                if let Some(cwd) = &proc.cwd {
+                    let cwd_str = cwd.display().to_string();
+                    details_group.add(&self.copy_detail_row(
+                        "Folder",
+                        &cwd_str,
+                        &cwd_str,
+                        "Copy folder path",
+                    ));
+                }
+                if !proc.parent_chain.is_empty() {
+                    details_group.add(&Self::detail_row(
+                        "Parent Process Tree",
+                        &proc.parent_chain.join(" → "),
+                    ));
+                }
+
+                // Tuck long executable path and command line into a collapsed expander
+                let cmd_expander = adw::ExpanderRow::builder()
+                    .title("Command & Executable")
+                    .subtitle("Full launch arguments and binary path")
+                    .use_markup(false)
+                    .expanded(false)
+                    .build();
                 if let Some(exe) = &proc.exe {
                     let exe_str = exe.display().to_string();
-                    proc_group.add(&self.copy_detail_row(
+                    cmd_expander.add_row(&self.copy_detail_row(
                         "Executable",
                         &exe_str,
                         &exe_str,
                         "Copy executable path",
                     ));
                 }
-                proc_group.add(&self.copy_detail_row(
+                cmd_expander.add_row(&self.copy_detail_row(
                     "Command Line",
                     &proc.cmdline,
                     &proc.cmdline,
                     "Copy command line",
                 ));
-                if !proc.parent_chain.is_empty() {
-                    proc_group.add(&Self::detail_row(
-                        "Parent Process Tree",
-                        &proc.parent_chain.join(" → "),
-                    ));
-                }
+                details_group.add(&cmd_expander);
+                page.add(&details_group);
             }
         }
-
-        page.add(&proc_group);
 
         let sock_group = adw::PreferencesGroup::builder()
             .title("Network")

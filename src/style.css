@@ -77,3 +77,21 @@ button.theme-card:checked .theme-preview {
 button.theme-card:checked .theme-check {
   opacity: 1;
 }
+
+/* Inspector hero header */
+.inspector-hero {
+  padding: 6px 0 4px 0;
+}
+
+.inspector-port-pill {
+  background-color: color-mix(in srgb, var(--accent-bg-color) 16%, transparent);
+  color: var(--accent-color);
+  border-radius: 9999px;
+  padding: 3px 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.inspector-actions {
+  margin-top: 10px;
+}
